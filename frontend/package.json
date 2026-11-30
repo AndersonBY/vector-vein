@@ -62,7 +62,7 @@
     "@rushstack/eslint-patch": "^1.16.1",
     "@vitejs/plugin-vue": "^6.0.11",
     "@vue/eslint-config-prettier": "^10.2.0",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-vue": "^10.12.1",
     "prettier": "^3.10.1",
     "unplugin-vue-components": "^32.1.0",
