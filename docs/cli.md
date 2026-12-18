@@ -2,7 +2,15 @@
 
 Run `pdm run cli` in backend, or use the console executable `VectorVeinCLI` included beside the desktop executable in CLI-enabled builds. Commands write UTF-8 JSON to stdout; progress goes to stderr. No desktop window or separate Celery worker is required.
 
-The desktop starts `VectorVeinCLI --workspace WORKSPACE task-agent serve` as a child process. Its stdout is reserved for vv-agent App Server v5 JSON-RPC messages. The server uses the independent `data/task-agent/sessions.db` session store and does not initialize the workflow database. Desktop-owned task history is projected separately into `data/task-agent/tasks.db`.
+The desktop starts `VectorVeinCLI --workspace WORKSPACE task-agent serve` as a child process. Its stdout is reserved for vv-agent App Server v5 JSON-RPC messages. The server uses the independent `data/task-agent/sessions-s1.db` session store and does not initialize the workflow database. Desktop-owned task history is projected separately into `data/task-agent/tasks.db`.
+
+To verify a signed S1 task ledger and export its audit chain, use the workspace and user account that ran the task.
+
+```sh
+VectorVeinCLI --workspace WORKSPACE --result-file audit.json task-agent audit TASK_ID
+```
+
+The JSON contains session and operation identifiers, sequence numbers, record types, digests and policy metadata. It excludes message bodies and tool content. Check the exit code before using the export. See [Task Agent storage](task-agent-runtime.md#process-and-storage) for key backup and legacy history.
 
 Global options precede the command:
 

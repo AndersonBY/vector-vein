@@ -4,17 +4,16 @@ import sys
 from pathlib import Path
 
 qt_extra_trees = []
+qt_imports = []
 if sys.platform.startswith("linux"):
-    try:
-        import PySide6
+    import PySide6
 
-        pyside6_qt_dir = Path(PySide6.__file__).resolve().parent / "Qt"
-        for subdir in ("lib", "plugins", "qml"):
-            qt_path = pyside6_qt_dir / subdir
-            if qt_path.exists():
-                qt_extra_trees.append(Tree(str(qt_path), prefix=f"PySide6/Qt/{subdir}"))
-    except ImportError:
-        pass
+    qt_imports = ["webview.platforms.qt", "qtpy", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets"]
+    pyside6_qt_dir = Path(PySide6.__file__).resolve().parent / "Qt"
+    for subdir in ("lib", "plugins", "qml"):
+        qt_path = pyside6_qt_dir / subdir
+        if qt_path.exists():
+            qt_extra_trees.append(Tree(str(qt_path), prefix=f"PySide6/Qt/{subdir}"))
 
 block_cipher = None
 
@@ -35,15 +34,13 @@ a = Analysis(
         "models",
         "utilities",
         "worker",
+        "task_agent",
+        "vv_agent",
         "tiktoken_ext.openai_public",
         "tiktoken_ext",
         "pyecharts",
         "kombu.transport.sqlalchemy",
-        "webview.platforms.qt",
-        "qtpy",
-        "PySide6.QtQml",
-        "PySide6.QtQuick",
-        "PySide6.QtQuickWidgets",
+        *qt_imports,
     ],
     hookspath=["./hooks"],
     hooksconfig={},

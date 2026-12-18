@@ -98,6 +98,7 @@ const KNOWN_ERROR_CODES = new Set([
   'config_invalid',
   'project_unavailable',
   'task_missing',
+  'archived',
   'connection_unavailable',
   'unknown',
   'changed',

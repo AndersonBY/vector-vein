@@ -1,6 +1,6 @@
 # Task Agent runtime
 
-The desktop Task Agent pins vv-agent 0.33.1, contract 32.1.1 and App Server v5. Python 3.12, vv-llm 0.9.0 and the official MCP SDK 2.3.0 are the verified dependency baseline. The upstream 0.33.1 upgrade retains record schema 1, inbox schema 3 and SQLite user_version 3; existing 0.31.3 execution stores do not need migration.
+The desktop Task Agent uses vv-agent 1.3.0, Contract 45.0.0 and App Server v5 with Python 3.12, vv-llm 0.10.13 and MCP 2.3.0. The client negotiates the 1.3 reasoning capability and consumes the official reasoning item notifications for live previews. Durable task history still comes from the event ledger. The SQLite execution ledger uses S1 (user_version 4). The desktop enables W3 reads, writes and worker support for local execution, including native child sessions. It runs one local worker over stdio. The worker resumes scanning after its last drive claim so a waiting parent cannot repeatedly take the only slot ahead of its children.
 
 ## Process and storage
 
@@ -11,7 +11,11 @@ The desktop owns one UTF-8 JSON-RPC child process:
 VectorVeinCLI --workspace WORKSPACE task-agent serve
 ```
 
-The execution ledger is `data/task-agent/sessions.db`. Product history lives in the independent `data/task-agent/tasks.db`. Business schema version 10 upgrades versions 1–9 in place, preserving tasks and messages. It retains credential-free model-failure observations, task/request-keyed risk reviews, workflow and MCP execution identities, Agent profiles, versioned Skills, MCP configuration, command receipts, event projections and replay cursors. Task snapshots preserve model routing, reasoning effort, the source Agent configuration, selected integration versions and the engine version without API keys. Credentials are resolved in the child at execution time.
+New tasks run in `data/task-agent/sessions-s1.db`. The previous `sessions.db` stays untouched. The desktop shows saved messages, events and files for older tasks in read-only mode. It does not resume them or run a continuation schedule against them. Create a new task and link the schedule to it. Permanent deletion is disabled for legacy tasks and projects containing them.
+
+The runtime signs ledger entries with Ed25519. Each session has its own erasable AES-GCM wrapping key in `data/task-agent/session-keys/keys.db`. Windows protects key material with the current user's DPAPI. Other platforms rely on the private key directory's owner-only permissions. Back up the ledger, keys and product history together with the app stopped. On Windows, preserve access to the original DPAPI account. Losing the keys prevents reopening the ledger. Protection of SDK content does not encrypt the product history, files or backups.
+
+Product history lives in the independent `data/task-agent/tasks.db`. Business schema version 10 upgrades versions 1–9 in place, preserving tasks and messages. It retains credential-free model-failure observations, task/request-keyed risk reviews, workflow and MCP execution identities, Agent profiles, versioned Skills, MCP configuration, command receipts, event projections and replay cursors. Task snapshots preserve model routing, reasoning effort, the source Agent configuration, selected integration versions and the engine version without API keys. Credentials are resolved in the child at execution time.
 
 A background consumer follows active, paused and waiting tasks even when their detail page is closed. It reads public App Server events in bounded pages, stores allowlisted product fields and advances each cursor in the same transaction. Replays deduplicate by event ID. An unfinished replay remains scheduled after execution ends. Reopening a thread subscribes and recovers through `thread/resume`. Disconnects retain the last business history and show a reconnect notice; they are not interpreted as task failure.
 
@@ -96,7 +100,7 @@ The workspace-writing switch governs the built-in write_file/edit_file tools. Wo
 
 ## Model failure presentation
 
-The desktop observes exceptions through the public LLM client methods before vv-agent reduces an unsuccessful request to model_outcome_unknown. It retains only an allowlisted category, HTTP status, known parameter name and whether a rejection was observed before streaming began. Exception messages, response bodies, headers, URLs, keys and prompts are not copied into these diagnostic rows. Observations are joined to durable model-call events by call ID and survive application restart. Diagnostic-write failure does not replace the original exception or change execution/retry semantics.
+The desktop observes exceptions through the public LLM client methods. It matches observations to vv-agent's structured model failure events, including definitive request rejections and ambiguous outcomes. It retains only an allowlisted category, HTTP status, known parameter name and whether a rejection was observed before streaming began. Exception messages, response bodies, headers, URLs, keys and prompts are not copied into these diagnostic rows. Observations are joined to durable model-call events by call ID and survive application restart. Diagnostic-write failure does not replace the original exception or change execution/retry semantics.
 
 The UI distinguishes authentication, permission, balance/quota, model/endpoint lookup, request parameters, context limits, rate limits, network/timeout and provider service errors. It links to Settings and shows the task's configured model and API model mapping. Historical model_outcome_unknown records without observations retain an explicit unknown-cause explanation; they are never reclassified as invalid keys by guesswork.
 
@@ -195,14 +199,9 @@ Migration 006 permanently deletes conversation tables, join tables, chat-trigger
 and obsolete settings and cached chat responses. The initial schema no longer creates them. Conversation models and
 workflow message projections are removed; rollback cannot restore this history.
 
-## SDK 0.33.1 / LLM 0.9.0
+## Audit export
 
-The dependency baseline includes OpenAI 3.46.0 and Anthropic 2.5.0. App Server v5,
-session record schema 1, inbox schema 3, and SQLite user_version 3 are unchanged.
-Upstream file paging accepts Unicode character cursors; workspace matching uses bounded regex
-execution, and child Bash artifacts use the owning workspace scope. The desktop continues
-using public tool registration and paginated result APIs. A script-based DeepSeek acceptance
-run completed Bash and native child delegation with synthetic input, verified output, and no tool errors.
+Run `VectorVeinCLI --workspace WORKSPACE --result-file audit.json task-agent audit TASK_ID` to verify a root session and export its audit chain. The command reports the verified head, digest and ordered audit envelopes. The export contains identifiers and policy metadata. It omits message bodies, tool arguments and results. A failed verification returns a nonzero exit code.
 
 ## Agent catalog and configuration
 
@@ -255,7 +254,7 @@ the last entered positive limit; turning it off saves zero. Existing explicit li
 frozen task snapshots keep their values. Task details display unlimited progress without a
 fabricated denominator. Positive limits support the SDK's uint32 range.
 
-vv-agent 0.33.1 requires a positive uint32 runtime budget; passing `None` silently falls back
+vv-agent 1.3.0 requires a positive uint32 runtime budget; passing `None` silently falls back
 to 10 cycles. The desktop maps zero to the public API's maximum budget, 4,294,967,295,
 for both the parent run and worker sub-agent. This removes the previous 50-cycle application
 cap while retaining the SDK's integer boundary. Tasks still finish normally or can be stopped.
@@ -275,13 +274,12 @@ with `deletion_error: changed`. Only completed, failed or interrupted tasks may 
 Unfinished workflows, risk reviews, background commands, active SDK sessions, live leases
 and unconsumed inputs block deletion with a specific reason shown in the confirmation dialog.
 
-vv-agent 0.33.1 has no permanent-delete RPC. Desktop maintenance therefore requires its pinned
-SQLite schema version 3, fences writers with `BEGIN IMMEDIATE`, and removes owned sessions
-and all descendants from the attached execution ledger along with desktop task projections,
-messages, commands, workflow bindings, model failures and risk reviews. Ordinary transaction
-failures roll back the changes; attached WAL databases do not guarantee cross-database
-atomicity on power loss. Unknown execution schema versions are rejected. Global independent
-workflow run history belongs to the workflow module and remains available there.
+The desktop validates the session tree, applies reversible product changes in a transaction,
+then calls the SDK's `SessionDeletionStore.purge_session` for each root. The SDK erases
+session keys, removes owned rows and retains signed tombstones. A failure before purge rolls
+back product changes. Key destruction cannot be rolled back if a subsequent root or the
+product commit fails. The ledger and product database have no shared atomic commit.
+After an interruption, confirming deletion again lets the SDK verify the signed tombstones and finish the purge. An incompatible ledger blocks deletion. The workflow module retains its own run history.
 
 ## Runtime model, permissions and context
 

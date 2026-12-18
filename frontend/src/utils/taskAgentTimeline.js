@@ -11,11 +11,30 @@ export function interactionAnswer(question, selected, text) {
   return { kind: spec.kind, selected: [...selected], custom: [] }
 }
 
-export function mergeTaskTimeline(messages = [], timeline = []) {
+export function mergeTaskTimeline(messages = [], timeline = [], live = null) {
   const answeredTurns = new Set(timeline.filter(item => item.kind === 'assistant').map(item => item.turn_id))
   const result = [...timeline, ...messages.filter(item => item.role === 'user' || !answeredTurns.has(item.turn_id)).map(item => ({
     ...item, id: item.mid, kind: item.role, text: item.content, final: item.role === 'assistant',
   }))]
+  if (live && typeof live.turn_id === 'string') {
+    const updatedAt = Number(live.updated_at)
+    const createdAt = new Date(Number.isFinite(updatedAt) ? updatedAt * 1000 : Date.now()).toISOString()
+    const current = result.filter(item => item.turn_id === live.turn_id)
+    const appendPreview = (kind, text, existing, isStreaming = true) => {
+      if (typeof text !== 'string' || !text) return
+      if (existing) {
+        existing.isStreaming = isStreaming
+        if (existing.text === text) return
+        if (text.startsWith(existing.text || '')) {
+          existing.text = text
+        }
+        return
+      }
+      result.push({ id: `live:${kind}:${live.turn_id}`, kind, turn_id: live.turn_id, text, created_at: createdAt, final: false, isStreaming })
+    }
+    appendPreview('reasoning', live.reasoning, current.find(item => item.kind === 'reasoning'), !live.reasoning_complete)
+    appendPreview('assistant', live.text, current.findLast(item => item.kind === 'assistant'))
+  }
   return result.sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || ((a.kind === 'user' ? 0 : 1) - (b.kind === 'user' ? 0 : 1)))
 }
 
@@ -80,7 +99,7 @@ export const toolStatusKey = entry => entry?.status === 'error' && entry.tool_na
 
 
 export function taskActivityRows(entries) {
-  const visible = entries.filter(entry => ['user', 'assistant', 'tool', 'sub_agent', 'question', 'error', 'memory_compact_completed', 'run_cancelled'].includes(entry.kind))
+  const visible = entries.filter(entry => ['user', 'assistant', 'reasoning', 'tool', 'sub_agent', 'question', 'error', 'memory_compact_completed', 'run_cancelled'].includes(entry.kind))
   const rows = []
   for (const entry of visible) {
     if (entry.kind !== 'tool') { rows.push(entry); continue }

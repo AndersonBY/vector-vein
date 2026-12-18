@@ -90,6 +90,8 @@ class TaskAgentService:
             for task in self.store.watched_tasks():
                 if self._closed.is_set():
                     return
+                if self._archived(task):
+                    continue
                 try:
                     self.get_task(task["tid"])
                 except (TaskAgentError, OSError, ValueError, KeyError):
@@ -105,7 +107,7 @@ class TaskAgentService:
 
     def status(self) -> dict:
         self._start_watching()
-        return {**self.process.start(), "engine_version": version("vv-agent"), "contract_version": "32.1.1", "session_store": "sqlite"}
+        return {**self.process.start(), "engine_version": version("vv-agent"), "contract_version": "45.0.0", "session_store": "sqlite"}
 
     def stop(self) -> None:
         self._closed.set()
@@ -242,9 +244,17 @@ class TaskAgentService:
         with self._admission_lock:
             return tid in self._pending_starts
 
+    def _archived(self, task):
+        snapshot = task["config_snapshot"]
+        if "session_format" in snapshot:
+            return snapshot["session_format"] != "S1"
+        return "engine_version" in snapshot or (self.task_root / "sessions.db").exists()
+
     def _require_started(self, tid):
         tid = required_id(tid, "task ID")
         task = self.store.get_task(tid)
+        if task and self._archived(task):
+            raise TaskConflict("This task uses the previous session format. Start a new task to continue.")
         if self._start_pending(tid) or (task and task["status"] == "PENDING"):
             raise TaskConflict("Task startup is pending. Wait or retry startup before continuing.")
 
@@ -330,6 +340,8 @@ class TaskAgentService:
         explicit_mcp_ids = validate_mcp_tool_ids_format(payload["mcp_tool_ids"]) if has_mcp_override else None
         task = self.store.get_task(tid)
         if task:
+            if self._archived(task):
+                raise TaskConflict("Archived tasks cannot be restarted")
             if task.get("project_id") != project_id:
                 raise TaskConflict("This task ID already belongs to a different project")
             if (task["goal"], task["model_provider"], task["model"], task["reasoning_effort"]) != (goal, provider, model, effort):
@@ -343,10 +355,9 @@ class TaskAgentService:
             if explicit_mcp_ids != saved_override:
                 raise TaskConflict("This task ID already has different MCP tool selections")
         else:
-            from .projects import project_view, validate_saved_roots
-            project = self.store.get_project(project_id) if project_id else None
-            if project_id:
-                project_view(project)
+            from .projects import validate_saved_roots
+            project = self.get_project(project_id) if project_id else None
+            if project is not None:
                 validate_saved_roots(project["roots"])
             snapshot = build_model_snapshot(current_llm_settings(), provider, model, effort)
             if project:
@@ -366,6 +377,7 @@ class TaskAgentService:
             from .host import command_shell
             snapshot["command_shell"] = command_shell(profile)
             snapshot["engine_version"] = version("vv-agent")
+            snapshot["session_format"] = "S1"
             turn_input_id = required_id(payload.get("turn_input_id") or f"turn_{uuid.uuid4().hex}", "turn ID")
             workspace = Path(project["roots"][0]) if project else self._task_workspace(tid)
             if not project:
@@ -454,17 +466,18 @@ class TaskAgentService:
         if previous.get("requestId") == pending["requestId"] and "arguments" in previous:
             return {**state, "pendingInteraction": {**pending, "tool_name": previous["tool_name"], "arguments": previous["arguments"]}}
         # App Server thread IDs exclude native child IDs; use the public SDK event view.
-        from vv_agent.session.sqlite import SQLiteStore
+        from task_agent.session_storage import open_session_store
         from vv_agent.session.events import SessionRunEventStore
-        with SQLiteStore.standalone(str(self.task_root / "sessions.db")) as store:
+        with open_session_store(self.task_root) as store:
             planned = {}
-            for event in SessionRunEventStore(store, pending["sessionId"]).replay(run_id=pending["turnId"]):
-                if event.type == "tool_call_planned":
-                    planned[event.tool_call_id] = event.arguments
-                elif event.type == "approval_requested" and event.request_id == pending["requestId"]:
-                    if event.tool_call_id not in planned:
+            for item in SessionRunEventStore(store, pending["sessionId"]).replay(run_id=pending["turnId"]):
+                event = item.to_dict()
+                if event["type"] == "tool_call_planned":
+                    planned[event["tool_call_id"]] = event["arguments"]
+                elif event["type"] == "approval_requested" and event["request_id"] == pending["requestId"]:
+                    if event["tool_call_id"] not in planned:
                         break
-                    return {**state, "pendingInteraction": {**pending, "tool_name": event.tool_name, "arguments": planned[event.tool_call_id]}}
+                    return {**state, "pendingInteraction": {**pending, "tool_name": event["tool_name"], "arguments": planned[event["tool_call_id"]]}}
         raise ValueError("Approval details are unavailable")
 
     def _sync(self, task):
@@ -472,10 +485,14 @@ class TaskAgentService:
         from .runtime_settings import apply_pending_change
         apply_pending_change(self.store, self.process, tid)
         task = self.store.get_task(tid)
+        if task is None:
+            raise KeyError(tid)
         process_status = self.process.start()
         subscription = (process_status.get("pid"), tid)
         wait_kind = self.store.projection(tid)["state"].get("waitKind")
-        wake_wait = wait_kind == "child" or (wait_kind == "provider" and (task["config_snapshot"].get("workflow_tools") or task["config_snapshot"].get("mcp_tools")))
+        # Native children run on the local worker. Repeated resumes queue full
+        # tree observations ahead of its control inputs while children wait.
+        wake_wait = wait_kind == "provider" and (task["config_snapshot"].get("workflow_tools") or task["config_snapshot"].get("mcp_tools"))
         method = "thread/resume" if subscription not in self._subscriptions or wake_wait else "thread/read"
         snapshot = self.process.request(method, {"threadId": task["thread_id"]})
         self._subscriptions.add(subscription)
@@ -517,7 +534,8 @@ class TaskAgentService:
         task = self.store.get_task(tid)
         if task is None:
             raise KeyError(tid)
-        if not cached and not self._start_pending(tid) and task["status"] != "PENDING":
+        archived = self._archived(task)
+        if not archived and not cached and not self._start_pending(tid) and task["status"] != "PENDING":
             with self._lock:
                 task = self.store.get_task(tid)
                 if task is None:
@@ -582,7 +600,7 @@ class TaskAgentService:
         live = self.process.live_text(tid) if hasattr(self.process, "live_text") else None
         start_pending = self._start_pending(tid)
         sync_error = sync_error or (current_task["status"] == "PENDING" and not start_pending)
-        return {"start_pending": start_pending, "start_model_failure": state.get("start_model_failure"), "task": compact_task_view(self.store.get_task(tid)), "messages": self.store.list_messages(tid), "timeline": timeline,
+        return {"archived": archived, "start_pending": start_pending, "start_model_failure": state.get("start_model_failure"), "task": compact_task_view(self.store.get_task(tid)), "messages": self.store.list_messages(tid), "timeline": timeline,
                 "todos": todos, "state": state, "live": live, "sync_error": sync_error or recovery_required, "recovery_required": recovery_required, "workflow_runs": workflow_runs, "mcp_runs": mcp_runs, "model_rejection_only": model_rejection_only, "risk_reviews": risk_reviews,
                 "runtime_settings": public_settings(self.store, current_task), "token_usage": usage_summary(events)}
 
@@ -724,9 +742,10 @@ class TaskAgentService:
             return self._delete_tasks(tasks, project=project, expected_task_count=count)
 
     def _delete_tasks(self, tasks, **options):
-        from .deletion import delete_history, validate_tasks
+        from .deletion import DeletionConflict, delete_history, validate_tasks
+        if any(self._archived(task) for task in tasks):
+            raise DeletionConflict("archived")
         if any(self._start_pending(task["tid"]) for task in tasks):
-            from .deletion import DeletionConflict
             raise DeletionConflict("active_task")
         validate_tasks(self.store, tasks)
         result = delete_history(self.store, self.task_root, tasks, **options)
@@ -834,6 +853,7 @@ class TaskAgentService:
         required_id(payload.get("action_id"), "action ID")
         if self.store.get_task(tid) is None:
             raise KeyError(tid)
+        self._require_started(tid)
         result = resume_workflow(self.store, tid, payload)
         if result["status"] == 409:
             raise TaskConflict(result["message"])
@@ -848,6 +868,7 @@ class TaskAgentService:
         task = self.store.get_task(tid)
         if task is None:
             raise KeyError(tid)
+        self._require_started(tid)
         event = next((e for e in self.store.events(tid) if e["id"] == payload.get("event_id")), None)
         if not event or not event.get("result"):
             raise ValueError("Tool result not found")

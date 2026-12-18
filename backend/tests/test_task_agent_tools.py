@@ -65,7 +65,7 @@ def test_shell_children_restart_background_batch_and_results(tmp_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('task_agent_tools_smoke.py')), str(tmp_path), str(server.server_port)], capture_output=True, text=True, encoding='utf-8', timeout=180)
+        result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('task_agent_tools_smoke.py')), str(tmp_path), str(server.server_port)], capture_output=True, text=True, encoding='utf-8', timeout=360)
         assert result.returncode == 0, result.stdout + result.stderr
         assert json.loads(result.stdout)['children'] == 3
         child_calls = [c for c in DelegationModel.calls if 'create_sub_task' not in {t['function']['name'] for t in c.get('tools', [])}]

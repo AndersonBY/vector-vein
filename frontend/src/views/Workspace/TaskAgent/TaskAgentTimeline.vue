@@ -8,6 +8,7 @@ import { commandStatus, isMcpUnknown, taskActivityRows, taskConversationRows, to
 import { formatTaskTime } from '@/utils/taskAgentPresentation'
 import { taskModelFailure } from '@/utils/taskAgentErrors'
 import { CheckOne, LoadingFour, Caution, Tool, Robot, Down, Copy } from '@/icons'
+import TaskAgentReasoning from './TaskAgentReasoning.vue'
 const props = defineProps({ entries: { type: Array, default: () => [] }, modelConfig: { type: Object, default: () => ({}) }, nested: Boolean })
 const emit = defineEmits(['result', 'preview', 'subtask', 'layout-interaction'])
 const { t, te, locale } = useI18n()
@@ -55,6 +56,9 @@ const copy = async entry => {
         </button>
         <TaskAgentTimeline v-if="historyIsExpanded(entry)" class="history-content" :entries="entry.entries" :model-config="modelConfig" nested @result="emit('result', $event)" @preview="emit('preview', $event)" @subtask="emit('subtask', $event)" @layout-interaction="emit('layout-interaction')" />
       </template>
+      <template v-else-if="entry.kind === 'reasoning'">
+        <TaskAgentReasoning :entry="entry" @layout-interaction="emit('layout-interaction', $event)" />
+      </template>
       <template v-else-if="['user', 'assistant'].includes(entry.kind)">
         <div class="message-content"><div v-if="entry.kind === 'user'" class="user-text">{{ entry.text }}</div><TextOutput v-else :text="entry.text" :show-copy="false" /></div>
         <div v-if="entry.attachments?.length" class="attachments"><a-button v-for="file in entry.attachments" :key="file.path" size="small" @click="emit('preview', file.path)">{{ file.name }}</a-button></div>
@@ -92,8 +96,8 @@ const copy = async entry => {
 .before-activity > .message-actions { position: absolute; bottom: 100%; right: 0; margin: 0; background: var(--component-background); }
 .timeline-entry.user { align-self: flex-end; max-width: 85%; margin: 8px 0 18px auto; }
 .user .message-content { padding: 12px 16px; border-radius: 18px 18px 4px 18px; background: linear-gradient(135deg, #95de64, #b7eb8f); color: #2f2f2f; }
-.user-text { white-space: pre-wrap; }
-.message-content { font-size: 14px; line-height: 1.75; }
+.user-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.message-content { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; word-break: break-word; }
 .message-content :deep(.markdown-body) { font-family: inherit; font-size: 14px; background: transparent; color: inherit; }
 .message-content :deep(.markdown-body > :first-child) { margin-top: 0; }
 .message-content :deep(.markdown-body > :last-child) { margin-bottom: 0; }

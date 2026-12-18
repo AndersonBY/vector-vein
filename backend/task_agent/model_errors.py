@@ -86,12 +86,15 @@ class DiagnosticLlmClient(VvLlmClient):
 
 def enrich_failures(timeline, events, failures, turn_id, unconfirmed_count):
     latest = {}
+    definitive_rejections = set()
     rejected_operations = set()
     uncertain_operations = set()
     for event in events:
         if event["kind"] == "model_failure":
             diagnosis = failures.get(event.get("call_id"))
             latest[event["turn_id"]] = diagnosis
+            if event.get("outcome") == "definitive" and event.get("error_code") == "model_request_rejected":
+                definitive_rejections.add(event["turn_id"])
             if event["turn_id"] == turn_id and event.get("outcome") == "ambiguous":
                 operation = event["operation_id"]
                 if diagnosis and diagnosis["response_rejected"] and operation not in uncertain_operations:
@@ -101,10 +104,13 @@ def enrich_failures(timeline, events, failures, turn_id, unconfirmed_count):
                     uncertain_operations.add(operation)
         elif event["kind"] == "model_success":
             latest.pop(event["turn_id"], None)
+            definitive_rejections.discard(event["turn_id"])
             rejected_operations.discard(event["operation_id"])
             uncertain_operations.add(event["operation_id"])
     for item in timeline:
-        if item["kind"] == "error" and item.get("text") == "model_outcome_unknown":
+        if item["kind"] == "error" and (item["turn_id"] in definitive_rejections or item.get("text") == "model_outcome_unknown"):
             item["model_failure"] = latest.get(item["turn_id"]) or {"category": "unknown", "http_status": None, "parameter": None, "response_rejected": False}
     # Only suppress the generic warning if every unresolved operation is an observed model rejection.
-    return unconfirmed_count > 0 and len(rejected_operations) == unconfirmed_count
+    if unconfirmed_count == 0:
+        return turn_id in definitive_rejections and bool((latest.get(turn_id) or {}).get("response_rejected"))
+    return len(rejected_operations) == unconfirmed_count

@@ -153,7 +153,7 @@ try:
                   recovered_tool_errors=[row.get("error_code") for row in tool_rows if row.get("status") == "error"])
 finally:
     service.stop()
-for database in (service.task_root / "tasks.db", service.task_root / "sessions.db"):
+for database in (service.task_root / "tasks.db", service.task_root / "sessions-s1.db"):
     for stored_file in (database, database.with_name(database.name + "-wal")):
         try:
             stored_bytes = stored_file.read_bytes()

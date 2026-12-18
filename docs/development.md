@@ -11,11 +11,11 @@ Match the versions verified in the GitHub Actions CI and Release workflows:
 - **Backend**
   - **Python**: `>=3.12, <3.13` (Python 3.12)
   - **Package Manager**: [PDM](https://pdm.fming.dev/latest/#installation)
-  - Core runtime baseline: `vv-agent==0.33.1`, `vv-llm==0.9.0`, `mcp==2.3.0`, `pywebview>=6.2.1`, `qdrant-client>=1.20.0`
+  - Core runtime baseline: `vv-agent==1.3.0` (Contract 45.0.0), `vv-llm==0.10.13`, `mcp==2.3.0`, `pywebview>=6.2.1`, `qdrant-client>=1.20.1`
 - **Frontend**
   - **Node.js**: `22.x`
-  - **Package Manager**: `pnpm 10`
-  - Stack: Vue 3.5 + Vite 8 + Pinia + Ant Design Vue 4 + Vue Flow
+  - **Package Manager**: `pnpm 11.0.8`
+  - Stack: Vue 3.5 + Vite 8 + Pinia 4 + Vue Router 5 + Ant Design Vue 4 + Vue Flow
 
 ### System Libraries (macOS / Linux)
 

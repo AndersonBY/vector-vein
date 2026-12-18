@@ -8,7 +8,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from vv_agent.session.providers import Accepted, Definitive, validate_provider_handle, validate_provider_result
+from vv_agent.kernel._provider_outcomes import validate_provider_handle
+from vv_agent.session.providers import Accepted, Definitive, validate_provider_result
 from vv_agent.session.records import Record, digest
 from vv_agent.tools.base import ToolContext
 from vv_agent.types import ToolExecutionResult, ToolResultStatus

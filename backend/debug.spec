@@ -19,6 +19,8 @@ a = Analysis(
         "models",
         "utilities",
         "worker",
+        "task_agent",
+        "vv_agent",
         "tiktoken_ext.openai_public",
         "tiktoken_ext",
         "pyecharts",

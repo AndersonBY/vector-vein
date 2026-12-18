@@ -1,6 +1,6 @@
 <script setup>
 import IconButton from '@/components/IconButton.vue'
-import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -18,6 +18,7 @@ import TaskAgentPermissions from './TaskAgentPermissions.vue'
 import TaskAgentContextUsage from './TaskAgentContextUsage.vue'
 import TaskAgentModelError from './TaskAgentModelError.vue'
 import ModelPicker from '@/components/ModelPicker.vue'
+const TaskAgentInspector = defineAsyncComponent(() => import('./TaskAgentInspector.vue'))
 import { getChatModelOptions } from '@/utils/common'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 
@@ -82,13 +83,21 @@ const runtimeSettings = computed(() => detail.value?.runtime_settings || {
   reasoning_effort: task.value?.reasoning_effort || 'default', context_length: task.value?.config_snapshot?.context_length,
   permission_mode: task.value?.config_snapshot?.agent_profile?.permission_mode || 'ask',
 })
+const archived = computed(() => Boolean(detail.value?.archived))
 const syncError = computed(() => detail.value?.sync_error || loadError.value)
 const starting = computed(() => Boolean(detail.value?.start_pending))
 const active = computed(() => starting.value || taskIsActive(task.value?.status))
 const workflowWaiting = computed(() => task.value?.status === 'WAITING_FOR_WORKFLOW')
 const parkedMcpWaiting = computed(() => isParkedMcpWait(task.value, state.value, detail.value?.mcp_runs))
-const showThinking = computed(() => active.value && !question.value && !workflowWaiting.value && !parkedMcpWaiting.value && !syncError.value && task.value?.status !== 'PAUSED')
-const entries = computed(() => mergeTaskTimeline(detail.value?.messages, detail.value?.timeline).filter(entry => !(
+const inspectorOpen = computed(() => route.query.inspector === '1')
+const setInspectorOpen = open => {
+  const query = { ...route.query }
+  if (open) query.inspector = '1'
+  else delete query.inspector
+  router.replace({ query })
+}
+const showThinking = computed(() => !archived.value && active.value && !question.value && !workflowWaiting.value && !parkedMcpWaiting.value && !syncError.value && task.value?.status !== 'PAUSED')
+const entries = computed(() => mergeTaskTimeline(detail.value?.messages, detail.value?.timeline, detail.value?.live).filter(entry => !(
   entry.kind === 'question' && entry.turn_id === state.value.pendingInteraction?.turnId && entry.text === state.value.pendingInteraction?.prompt
 )))
 const question = computed(() => {
@@ -143,8 +152,11 @@ const apply = async value => {
 }
 const schedulePolling = () => {
   stopPolling()
-  if (busy.value || settingsSaving.value) return
-  if (taskNeedsPolling(task.value?.status, syncError.value || state.value.history_pending) || pendingRequest.value || pendingSettings.value || runtimeSettings.value.pending_change_id) timer = window.setTimeout(() => loadTask(true), 1500)
+  if (archived.value || busy.value || settingsSaving.value) return
+  if (taskNeedsPolling(task.value?.status, syncError.value || state.value.history_pending) || pendingRequest.value || pendingSettings.value || runtimeSettings.value.pending_change_id) {
+    const delay = detail.value?.live ? 500 : 1500
+    timer = window.setTimeout(() => loadTask(true), delay)
+  }
 }
 const loadTask = async (background = false) => {
   if (background && busy.value) return
@@ -163,7 +175,7 @@ const loadTask = async (background = false) => {
     if (current === generation) {
       loading.value = false
       if (!notFound.value) {
-        if (!background && !loadError.value) loadTask(true)
+        if (!background && !loadError.value && !archived.value) loadTask(true)
         else schedulePolling()
       }
     }
@@ -280,9 +292,11 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
         <IconButton type="text" :aria-label="t('workspace.taskAgentSpace.back_to_tasks')" @click="router.push(backRoute)" :text="t('workspace.taskAgentSpace.back_to_tasks')"><template #icon><Left /></template></IconButton>
         <div class="detail-heading"><h1 :title="task?.title">{{ task?.title || t('workspace.taskAgentSpace.task_detail') }}</h1></div>
         <span v-if="task" :class="['detail-status', taskStatusClass(task.status)]">{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.status_' + task.status) }}</span>
+        <IconButton v-if="task" class="inspector-toggle" :aria-label="t('workspace.taskAgentSpace.task_insight')" :aria-pressed="inspectorOpen" @click="setInspectorOpen(!inspectorOpen)" size="small" :text="t('workspace.taskAgentSpace.task_insight')"><template #icon><ListOne /></template></IconButton>
         <IconButton class="workspace-toggle" :aria-label="t('workspace.taskAgentSpace.toggle_workspace')" :aria-pressed="showWorkspace" @click="showWorkspace = !showWorkspace" size="small" :text="t('workspace.taskAgentSpace.toggle_workspace')"><template #icon><MenuUnfoldOne /><small v-if="pendingTodos">{{ pendingTodos }}</small></template></IconButton>
       </header>
-      <div v-if="syncError && !notFound && !starting" class="sync-notice" role="status"><span>{{ t(task?.status === 'PENDING' ? 'workspace.taskAgentSpace.start_failed' : 'workspace.taskAgentSpace.sync_error') }}</span><IconButton @click="task?.status === 'PENDING' ? submit('retry_start', { task_id: task.tid }) : detail?.recovery_required ? submit('recover', { task_id: task.tid }) : loadTask()" :text="t('workspace.taskAgentSpace.retry')"><template #icon><Refresh /></template></IconButton></div>
+      <div v-if="archived" class="sync-notice" role="status">{{ t('workspace.taskAgentSpace.archived_session') }}</div>
+      <div v-else-if="syncError && !notFound && !starting" class="sync-notice" role="status"><span>{{ t(task?.status === 'PENDING' ? 'workspace.taskAgentSpace.start_failed' : 'workspace.taskAgentSpace.sync_error') }}</span><IconButton @click="task?.status === 'PENDING' ? submit('retry_start', { task_id: task.tid }) : detail?.recovery_required ? submit('recover', { task_id: task.tid }) : loadTask()" :text="t('workspace.taskAgentSpace.retry')"><template #icon><Refresh /></template></IconButton></div>
       <TaskAgentModelError v-if="detail?.start_model_failure" :failure="detail.start_model_failure" :model-config="task?.config_snapshot" />
       <div ref="scroller" class="detail-content" @scroll.passive="onScroll" @click.capture="onFileLink">
         <a-spin :spinning="loading">
@@ -297,19 +311,19 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
             </div>
             <div v-if="task.config_snapshot?.knowledge_bases?.length" class="task-knowledge-mounts"><strong>{{ t('knowledgeBase.mounted') }}</strong><a-space wrap><router-link v-for="base in task.config_snapshot.knowledge_bases" :key="base.kb_id" :to="{ name: 'KnowledgeBaseDetail', params: { kbId: base.kb_id } }">{{ base.name }}</router-link></a-space></div>
             <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
-            <TaskAgentWorkflowRuns :runs="detail.workflow_runs" :busy="busy" :disabled="syncError || Boolean(pendingRequest)" @feedback="submit('workflow_feedback', { task_id: task.tid, action_id: id(), ...$event })" />
-            <TextOutput v-if="active && detail.live?.text" :text="detail.live.text" :show-copy="false" />
+            <TaskAgentWorkflowRuns :runs="detail.workflow_runs" :busy="busy" :disabled="archived || syncError || Boolean(pendingRequest)" @feedback="submit('workflow_feedback', { task_id: task.tid, action_id: id(), ...$event })" />
+            <TextOutput v-if="active && detail.live?.text && !entries.some(entry => entry.kind === 'assistant' && entry.turn_id === detail.live.turn_id && entry.isStreaming)" :text="detail.live.text" :show-copy="false" />
             <div v-if="showThinking" class="task-thinking-indicator" role="status" aria-live="polite"><span>{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.thinking') }}</span></div>
             <p v-if="task.status === 'PAUSED'" class="state-note">{{ t('workspace.taskAgentSpace.paused_description') }}</p>
             <a-alert v-if="!detail.model_rejection_only && ((state.unconfirmedCount > 0 && ['COMPLETED', 'FAILED', 'INTERRUPTED'].includes(task.status)) || detail.mcp_runs?.some(run => run?.status === 'UNKNOWN' || run?.dispatch_uncertain))" class="unconfirmed" type="warning" show-icon :message="t('workspace.taskAgentSpace.unconfirmed_work')" />
-            <div v-if="question || task.status === 'PAUSED' || workflowWaiting || parkedMcpWaiting" class="task-controls"><span>{{ t(parkedMcpWaiting ? 'workspace.taskAgentSpace.mcp_unknown_wait_hint' : workflowWaiting ? 'workspace.taskAgentSpace.workflow_answer_above' : question?.kind === 'approval' ? 'workspace.taskAgentSpace.approval_above' : question ? 'workspace.taskAgentSpace.answer_above' : 'workspace.taskAgentSpace.continue_hint') }}</span><a-space v-if="task.status === 'PAUSED'"><IconButton size="small" type="primary" :disabled="starting || busy || syncError || Boolean(pendingRequest)" @click="takeAction({ kind: 'resume' })" :text="t('workspace.taskAgentSpace.resume')"><template #icon><PlayOne /></template></IconButton></a-space></div>
-            <TaskAgentInteraction v-if="question" :question="question" :busy="busy" :disabled="syncError || Boolean(pendingRequest)" @answer="takeAction" @approve="approve" />
+            <div v-if="!archived && (question || task.status === 'PAUSED' || workflowWaiting || parkedMcpWaiting)" class="task-controls"><span>{{ t(parkedMcpWaiting ? 'workspace.taskAgentSpace.mcp_unknown_wait_hint' : workflowWaiting ? 'workspace.taskAgentSpace.workflow_answer_above' : question?.kind === 'approval' ? 'workspace.taskAgentSpace.approval_above' : question ? 'workspace.taskAgentSpace.answer_above' : 'workspace.taskAgentSpace.continue_hint') }}</span><a-space v-if="task.status === 'PAUSED'"><IconButton size="small" type="primary" :disabled="starting || busy || syncError || Boolean(pendingRequest)" @click="takeAction({ kind: 'resume' })" :text="t('workspace.taskAgentSpace.resume')"><template #icon><PlayOne /></template></IconButton></a-space></div>
+            <TaskAgentInteraction v-if="question && !archived" :question="question" :busy="busy" :disabled="syncError || Boolean(pendingRequest)" @answer="takeAction" @approve="approve" />
           </div>
           <a-skeleton v-else-if="loading" active :paragraph="{ rows: 5 }" />
           <a-empty v-else-if="notFound" :description="t('workspace.taskAgentSpace.not_found')" />
         </a-spin>
       </div>
-      <footer v-if="task" class="follow-up-area">
+      <footer v-if="task && !archived" class="follow-up-area">
         <div class="follow-up-inner">
           <div v-if="!following" class="jump-latest-position"><IconButton class="jump-latest" @click="scrollToLatest" size="small" :text="t('workspace.taskAgentSpace.latest')"><template #icon><Down /></template></IconButton></div>
           <div v-if="pendingRequest && !busy" class="request-retry" role="status"><span>{{ t('workspace.taskAgentSpace.request_uncertain') }}</span><IconButton @click="retryRequest" :text="t('workspace.taskAgentSpace.retry_request')"><template #icon><Refresh /></template></IconButton></div>
@@ -333,6 +347,7 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
     </div>
     <div v-if="task && showWorkspace && !narrow" class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('workspace.taskAgentSpace.resize_workspace')" :aria-valuenow="Math.round(leftWidth)" :aria-valuemin="20" :aria-valuemax="80" @pointerdown="startResize" @pointermove="resize" @pointerup="endResize" @pointercancel="endResize" @lostpointercapture="endResize" @keydown="resizeKey" />
     <TaskAgentWorkspace v-if="task" :key="task.tid" ref="workspace" :visible="showWorkspace" :style="{ flexBasis: narrow ? '100%' : (100 - leftWidth) + '%' }" :task-id="task.tid" :project="task.config_snapshot?.project" :todos="detail.todos" :entries="detail.timeline" :revision="state.projectionWatermark" :profile="task.config_snapshot?.agent_profile" :workflows="task.config_snapshot?.workflow_tools" :skills="task.config_snapshot?.skills" :mcp-tools="task.config_snapshot?.mcp_tools" :mcp-runs="detail.mcp_runs" @close="showWorkspace = false" />
+    <TaskAgentInspector v-if="inspectorOpen && task" :detail="detail" :task="task" @close="setInspectorOpen(false)" @refresh="loadTask(true)" />
   </main>
 </template>
 <style scoped>
@@ -345,14 +360,14 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
 .detail-status { flex-shrink: 0; padding: 3px 8px; border-radius: 5px; font-size: 11px; white-space: nowrap; color: var(--site-secondary-text-color); background: var(--gray-background); }
 .detail-status.status-completed { color: #3c7c40; background: #edf7ed; }.detail-status.status-processing { color: #167d91; background: #e9f7fa; }.detail-status.status-attention { color: #9a6700; background: #fff5dc; }.detail-status.status-failed { color: #b4453c; background: #fff0ed; }
 :deep(.workspace-toggle) { position: relative; display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border: 0; border-radius: 5px; background: transparent; color: var(--site-secondary-text-color); cursor: pointer; }:deep(.workspace-toggle) small { position: absolute; right: -2px; top: -3px; padding: 0 4px; border-radius: 6px; background: var(--color-primary); color: #fff; font-size: 10px; }
+:deep(.inspector-toggle) { flex-shrink: 0; color: var(--site-secondary-text-color); }
 .detail-content { flex: 1; min-height: 0; padding: 0 24px 48px; overflow-y: auto; overflow-x: hidden; }
 .task-content { display: flex; flex-direction: column; gap: 20px; max-width: 900px; margin: 0 auto; }
 .task-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 0; border-bottom: var(--light-border); font-size: 11px; color: var(--site-secondary-text-color); font-variant-numeric: tabular-nums; }
 .overview-agent { display: flex; align-items: center; gap: 8px; margin-right: auto; }.overview-agent > span { display: flex; flex-direction: column; gap: 3px; }.overview-agent strong { font-size: 12px; font-weight: 500; color: var(--site-text-color); }.task-overview time, .task-overview button { display: flex; align-items: center; gap: 5px; }.task-overview button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; }.overview-cycles { white-space: nowrap; }
 .sync-notice { flex-shrink: 0; display: flex; gap: 8px; padding: 6px 24px; align-items: center; justify-content: space-between; font-size: 13px; border-bottom: var(--light-border); }.task-thinking-indicator { align-self: flex-start; padding: 4px 2px 0; color: color-mix(in srgb, var(--site-text-color) 42%, transparent); font-size: 14px; font-weight: 700; letter-spacing: 0; }
-.task-thinking-indicator span { display: inline-block; background: linear-gradient(110deg, color-mix(in srgb, var(--site-text-color) 42%, transparent) 0%, var(--color-primary, #28c5e5) 45%, #ffffff 50%, var(--color-primary, #28c5e5) 55%, color-mix(in srgb, var(--site-text-color) 42%, transparent) 100%); background-size: 220% 100%; background-clip: text; -webkit-background-clip: text; color: transparent; animation: task-thinking-sweep 1.5s linear infinite; }
-@keyframes task-thinking-sweep { from { background-position: 180% 0; } to { background-position: -80% 0; } }
-@media (prefers-reduced-motion: reduce) { .task-thinking-indicator span { animation: none; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: var(--site-secondary-text-color); } }.state-note { color: var(--site-secondary-text-color); padding: 12px 0; }.unconfirmed { margin-top: 12px; }
+.task-thinking-indicator span { display: inline-block; color: var(--site-secondary-text-color); }
+.state-note { color: var(--site-secondary-text-color); padding: 12px 0; }.unconfirmed { margin-top: 12px; }
 .follow-up-area { flex-shrink: 0; padding: 12px 24px 20px; background: var(--component-background); }.follow-up-inner { position: relative; width: 100%; max-width: 900px; margin: 0 auto; }.task-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }.task-controls > span { color: var(--site-secondary-text-color); font-size: 12px; }
 .follow-up-input { padding: 10px 14px; border: var(--border-color); border-radius: 12px; background: var(--gray-background); }.follow-up-input:focus-within { border-color: var(--color-primary); }.follow-up-input :deep(textarea) { border: 0; box-shadow: none; background: transparent; resize: none; line-height: 1.7; }
 .follow-up-input.with-interaction .composer-toolbar { padding-top: 0; }.composer-toolbar { display: flex; align-items: center; gap: 10px; padding-top: 8px; }.composer-right-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 68%; }.composer-right-actions :deep(.model-picker) { min-width: 0; }:deep(.composer-stop-btn) { flex-shrink: 0; }.settings-model-error { margin-bottom: 10px; }

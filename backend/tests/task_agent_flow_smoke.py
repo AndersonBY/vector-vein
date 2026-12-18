@@ -16,7 +16,7 @@ os.chdir(workspace)
 from cli import initialize  # noqa: E402
 from models import Setting, database  # noqa: E402
 from task_agent.service import TaskAgentService  # noqa: E402
-from vv_agent.session.sqlite import SQLiteStore  # noqa: E402
+from task_agent.session_storage import open_session_store  # noqa: E402
 
 
 initialize()
@@ -117,7 +117,7 @@ finally:
     resumed.stop()
 
 if '--delete' in sys.argv:
-    with SQLiteStore.standalone(str(resumed.task_root / 'sessions.db')) as ledger:
+    with open_session_store(resumed.task_root) as ledger:
         assert ledger.connection.execute('SELECT count(*) FROM sk_session').fetchone()[0] == 0
     restarted = TaskAgentService(workspace)
     try:

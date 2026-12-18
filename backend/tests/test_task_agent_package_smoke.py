@@ -66,7 +66,7 @@ def test_smoke_runs_frozen_cli_in_isolated_workspace(package, monkeypatch):
         if command[-1] == "serve":
             request = json.loads(kwargs["input"])
             assert request["params"]["clientInfo"]["name"] == "桌面验收"
-            database = workspace / "data/task-agent/sessions.db"
+            database = workspace / "data/task-agent/sessions-s1.db"
             database.parent.mkdir(parents=True)
             database.touch()
             output = '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"v5"}}\n'

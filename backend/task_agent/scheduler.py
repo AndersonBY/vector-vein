@@ -118,6 +118,8 @@ class AgentScheduler:
             target = self.store.get_task(required_id(data["existing_task_id"], "task ID"))
             if target is None:
                 raise ScheduleError("task_missing")
+            if self.service._archived(target):
+                raise ScheduleError("archived")
             target_agent = target["config_snapshot"].get("agent_profile", {}).get("agent_id", "general")
             if data["project_id"] != target["project_id"] or data["agent_id"] != target_agent:
                 raise ScheduleError("changed")
@@ -283,6 +285,8 @@ class AgentScheduler:
                     task = self.store.get_task(tid)
                     if not task:
                         raise ScheduleError("task_missing")
+                    if self.service._archived(task):
+                        raise ScheduleError("archived")
                     existing = self.store.command(tid, rid)
                     if not existing:
                         detail = self.service.get_task(tid)

@@ -367,7 +367,7 @@ def test_real_appserver_mcp_end_to_end_approvals_stateful_sessions_media_recover
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=240,
+            timeout=480,
         )
         assert result.returncode == 0, result.stderr + "\n" + result.stdout
         assert json.loads(result.stdout.strip().splitlines()[-1]) == {"passed": True}

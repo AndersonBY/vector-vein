@@ -50,11 +50,11 @@ test('mounted HTML preview handles fetch races, iframe readiness, retries, fulls
   const moduleId = '/html-preview-mounted.js'
   const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)),
     plugins: [{ name: 'html-preview-test', resolveId: id => [moduleId, 'virtual:preview-theme', 'virtual:preview-icons'].includes(id) ? id : undefined,
-      load: id => id === moduleId ? `${script}\n${template}\ncomponent.render = render; export default component`
+      load: id => id === moduleId ? `const {setTimeout, clearTimeout} = globalThis.__previewTimers;\n${script}\n${template}\ncomponent.render = render; export default component`
         : id === 'virtual:preview-theme' ? 'import {ref} from "vue"; export const theme = {useToken:()=>({token:ref({})})}; export const message = {error: (...args)=>globalThis.__previewErrors.push(args)}'
           : id === 'virtual:preview-icons' ? 'export const FullScreenOne = {render:()=>null}; export const OffScreenOne = {render:()=>null}' : undefined }],
     resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } }, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
-  const saved = Object.fromEntries(['fetch', 'document', 'DOMParser', 'setTimeout', 'clearTimeout', '__previewErrors'].map(key => [key, globalThis[key]]))
+  const saved = Object.fromEntries(['fetch', 'document', 'DOMParser', '__previewTimers', '__previewErrors'].map(key => [key, globalThis[key]]))
   const oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
   const requests = [], blobs = [], revoked = [], timers = new Map(), listeners = new Map()
   let timerId = 0, exits = 0, app, c, mounted = false
@@ -65,9 +65,15 @@ test('mounted HTML preview handles fetch races, iframe readiness, retries, fulls
     globalThis.document = { fullscreenElement: null, addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name), exitFullscreen: async () => { exits++ } }
     URL.createObjectURL = blob => { blobs.push(blob); return `blob:preview-${blobs.length}` }
     URL.revokeObjectURL = url => revoked.push(url)
+    globalThis.__previewTimers = {
+      setTimeout(callback, delay) {
+        const id = ++timerId
+        timers.set(id, { callback, delay })
+        return id
+      },
+      clearTimeout(id) { timers.delete(id) },
+    }
     const component = (await server.ssrLoadModule(moduleId)).default
-    globalThis.setTimeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id }
-    globalThis.clearTimeout = id => timers.delete(id)
     const renderer = createTestRenderer()
     const props = reactive({ url: 'https://example.com/one.html' })
     const wrapped = { ...component, setup(p, ctx) { c = component.setup(p, ctx); return c } }

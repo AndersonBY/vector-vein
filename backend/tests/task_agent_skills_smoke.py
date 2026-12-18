@@ -16,7 +16,7 @@ os.chdir(workspace)
 from cli import initialize  # noqa: E402
 from models import Setting, database  # noqa: E402
 from task_agent.service import TaskAgentService  # noqa: E402
-from vv_agent.session.sqlite import SQLiteStore  # noqa: E402
+from task_agent.session_storage import open_session_store  # noqa: E402
 
 initialize()
 setting = Setting.select().order_by(Setting.create_time.desc()).first()
@@ -149,7 +149,7 @@ try:
 finally:
     resumed.stop()
 
-with SQLiteStore.standalone(str(resumed.task_root / "sessions.db")) as ledger:
+with open_session_store(resumed.task_root) as ledger:
     tables = [r[0] for r in ledger.connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     dump = "\n".join(str(r) for tbl in tables for r in ledger.connection.execute(f"SELECT * FROM {tbl}").fetchall())
     assert "local-test-credential-skills" not in dump

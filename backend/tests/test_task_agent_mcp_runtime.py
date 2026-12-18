@@ -8,13 +8,8 @@ import sys
 import time
 from typing import Any
 
-from vv_agent.session.providers import (
-    Accepted,
-    Definitive,
-    Unknown,
-    validate_provider_handle,
-    validate_provider_result,
-)
+from vv_agent.kernel._provider_outcomes import validate_provider_handle
+from vv_agent.session.providers import Accepted, Definitive, Unknown, validate_provider_result
 from vv_agent.session.records import Record, digest as record_digest
 from vv_agent.tools.base import ToolContext
 from vv_agent.workspace.local import LocalWorkspaceBackend

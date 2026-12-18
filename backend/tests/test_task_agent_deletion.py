@@ -1,15 +1,20 @@
 import json
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from task_agent.deletion import DeletionConflict, delete_history
-from task_agent.service import TaskAgentService
+from task_agent.session_storage import audit_session, open_session_store
+from task_agent.service import TaskAgentService, TaskConflict
 from task_agent.store import BusinessStore
 from vv_agent.session.records import SessionSpec
-from vv_agent.session.sqlite import SQLiteStore
+from vv_agent.session.content_store import KeyUnavailable
+from vv_agent.session.content_runtime import SessionContentWriter
 
 
 @pytest.fixture
@@ -31,7 +36,7 @@ def task(service, tid='one', project_id=None, status='COMPLETED'):
     with service.store.connect() as db:
         db.execute('INSERT INTO task_events VALUES(?,?,?,?,?)', (tid, 'event', 1, 0, json.dumps({'id': 'event', 'kind': 'assistant', 'turn_id': 'turn', 'text': 'Done'})))
         db.execute('INSERT INTO task_model_failures VALUES(?,?,?)', (tid, 'call', '{}'))
-        db.execute('INSERT INTO task_risk_reviews VALUES(?,?,?,?)', (tid, 'request', 'fingerprint', '{}'))
+        db.execute('INSERT INTO task_risk_reviews VALUES(?,?,?,?)', (tid, 'request', 'fingerprint', json.dumps({'run_id': 'turn', 'request_id': 'request'})))
     return service.store.get_task(tid)
 
 
@@ -40,13 +45,22 @@ def delete(service, tid='one'):
 
 
 def sessions(service):
-    path = service.task_root / 'sessions.db'
-    with SQLiteStore.standalone(str(path)) as sdk:
-        sdk.install_schema()
+    path = service.task_root / 'sessions-s1.db'
+    with open_session_store(service.task_root, create=True) as sdk:
         for sid, parent in [('one', None), ('child', 'one'), ('grandchild', 'child'), ('other', None)]:
             with sdk.atomic() as tx:
-                tx.create(SessionSpec(session_id=sid, principal='test', workspace=str(service.workspace),
-                                      parent_session_id=parent, parent_operation_id='op' if parent else None), consumers=('events',))
+                writer = SessionContentWriter.bind(tx, tenant_id=sdk.tenant_id, session_id=sid)
+                writer.create_session(
+                    lambda content: SessionSpec(
+                        session_id=sid,
+                        principal=content.service_principal('test')[0],
+                        workspace=content.put_json({'path': str(service.workspace)}).to_dict(),
+                        attributes=content.put_json({}).to_dict(),
+                        parent_session_id=parent,
+                        parent_operation_id='op' if parent else None,
+                    ),
+                    consumers=('events',), parent_session_id=parent,
+                )
     return path
 
 
@@ -72,6 +86,12 @@ def test_deletes_all_history_and_descendants_but_keeps_other_tasks_and_files(ser
         for table in ['sk_record', 'sk_commit', 'sk_consumer']:
             assert {row[0] for row in db.execute(f'SELECT DISTINCT session_id FROM {table}')} == {'other'}
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+        assert set(db.execute("SELECT session_id FROM sk_tombstone")) == {('one',), ('child',), ('grandchild',)}
+    with sqlite3.connect(service.task_root / 'session-keys' / 'keys.db') as db:
+        assert set(db.execute('SELECT session FROM keys WHERE secret IS NULL AND evidence IS NOT NULL')) == {
+            ('one',), ('child',), ('grandchild',)
+        }
+        assert db.execute('SELECT session FROM keys WHERE secret IS NOT NULL').fetchall() == [('other',)]
     assert all(path.read_text(encoding='utf-8') == 'keep' for path in files)
     assert BusinessStore(service.store.path).get_task('one') is None
 
@@ -114,7 +134,7 @@ def test_sdk_busy_children_or_unknown_schema_block_entire_deletion(service, guar
         elif guard == 'lease':
             db.execute("UPDATE sk_session SET lease_owner='worker',lease_until_ms=? WHERE session_id='child'", (int(time.time() * 1000) + 60000,))
         elif guard == 'inbox':
-            db.execute("INSERT INTO sk_inbox VALUES('child','input',1,'user',?, ?,0,0,NULL)", (b'{}', '0' * 64))
+            db.execute("INSERT INTO sk_inbox(tenant_id,session_id,input_id,input_seq,kind,body,digest,available_ms,received_ms) VALUES('default','child','input',1,'user',?,?,0,0)", (b'{}', '0' * 64))
         else:
             db.execute('PRAGMA user_version=999')
     with pytest.raises(DeletionConflict, match='unsupported_store' if guard == 'schema' else 'engine_busy'):
@@ -204,11 +224,8 @@ def test_project_with_busy_task_is_not_partially_deleted(service):
 
 
 def test_real_appserver_deletes_completed_task_and_stays_deleted_after_restart(tmp_path):
-    import subprocess
-    import sys
     import threading
     from http.server import ThreadingHTTPServer
-    from pathlib import Path
     from test_task_agent import MockModelHandler
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), MockModelHandler)
@@ -226,3 +243,65 @@ def test_real_appserver_deletes_completed_task_and_stays_deleted_after_restart(t
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+def test_legacy_history_stays_read_only_and_untouched(service):
+    task(service)
+    legacy = service.task_root / 'sessions.db'
+    with sqlite3.connect(legacy) as db:
+        db.execute('PRAGMA user_version=3')
+    previous = legacy.read_bytes()
+    sessions(service)
+    assert legacy.read_bytes() == previous
+    assert service.get_task('one')['archived']
+    with pytest.raises(TaskConflict):
+        service.recover_task('one')
+    with pytest.raises(DeletionConflict, match='archived'):
+        delete(service)
+    assert service.store.list_messages('one')
+
+
+def test_ledger_never_replaces_missing_keys(service):
+    sessions(service)
+    key_path = service.task_root / 'session-keys' / 'keys.db'
+    key_path.rename(key_path.with_suffix('.bak'))
+    with pytest.raises(KeyUnavailable), open_session_store(service.task_root, create=True):
+        pytest.fail('missing keys must block startup')
+    assert not key_path.exists()
+
+
+def test_cli_audit_checks_integrity_without_exporting_content(tmp_path):
+    service = TaskAgentService(tmp_path, data_path=tmp_path / 'data')
+    ledger = sessions(service)
+    audit = audit_session(service.task_root, 'one')
+    assert audit['head'] == len(audit['records']) == 1
+    assert audit['chain_digest'] == audit['records'][-1]['chain_digest']
+    assert str(tmp_path) not in json.dumps(audit).replace('\\\\', '\\')
+    result = tmp_path / 'audit.json'
+    command = [sys.executable, str(Path(__file__).parents[1] / 'cli.py'), '--workspace', str(tmp_path),
+               '--result-file', str(result), 'task-agent', 'audit', 'one']
+    subprocess.run(command, check=True, timeout=45)
+    assert json.loads(result.read_text(encoding='utf-8')) == audit
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE sk_record SET chain_digest=? WHERE session_id='one'", ('0' * 64,))
+    failure = subprocess.run(command, timeout=45)
+    assert failure.returncode != 0
+    assert json.loads(result.read_text(encoding='utf-8'))['error'] == 'LedgerIntegrityError'
+
+
+def test_confirmed_delete_can_finish_an_interrupted_sdk_purge(service):
+    task(service)
+    ledger = sessions(service)
+    keys = service.task_root / 'session-keys' / 'keys.db'
+    with sqlite3.connect(keys) as db:
+        db.execute("CREATE TRIGGER reject_erasure BEFORE UPDATE ON keys BEGIN SELECT RAISE(ABORT,'interrupted'); END")
+    with pytest.raises(sqlite3.IntegrityError, match='interrupted'):
+        delete(service)
+    assert service.store.list_messages('one')
+    with sqlite3.connect(ledger) as db:
+        assert db.execute("SELECT deletion_state FROM sk_session WHERE session_id='one'").fetchone() == ('purging',)
+    with sqlite3.connect(keys) as db:
+        db.execute("DROP TRIGGER reject_erasure")
+    assert delete(service)['deleted']
+    with sqlite3.connect(ledger) as db:
+        assert db.execute("SELECT session_id FROM sk_session").fetchall() == [('other',)]

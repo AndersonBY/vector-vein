@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -56,6 +57,16 @@ class AppServerProcess:
             value = self._live.get(thread_id)
             return dict(value) if value else None
 
+    def _append_live(self, thread_id: str, turn_id: str, field: str, delta: str, *, updated_at=None) -> None:
+        if not isinstance(thread_id, str) or not thread_id or not isinstance(turn_id, str) or not turn_id or not isinstance(delta, str) or not delta:
+            return
+        previous = self._live.get(thread_id, {})
+        if previous.get("turn_id") != turn_id:
+            previous = {"turn_id": turn_id, "text": "", "reasoning": "", "reasoning_complete": False}
+        previous[field] = (previous.get(field, "") + delta)[-65536:]
+        previous["updated_at"] = updated_at if isinstance(updated_at, (int, float)) else time.time()
+        self._live[thread_id] = previous
+
     def execution_failed(self, thread_id, turn_id):
         with self._live_lock:
             return self._failures.get(thread_id) == turn_id
@@ -82,10 +93,15 @@ class AppServerProcess:
                 self._failures.pop(tid, None)
             if message["method"] == "item/agentMessage/delta":
                 turn = params.get("turnId")
-                previous = self._live.get(tid, {})
-                text = previous.get("text", "") if previous.get("turn_id") == turn else ""
-                self._live[tid] = {"turn_id": turn, "text": (text + params.get("delta", ""))[-65536:]}
-            elif message["method"] == "turn/completed" or (message["method"] == "item/completed" and params.get("type") in {"agentMessage", "modelCall"}):
+                self._append_live(tid, turn, "text", params.get("delta", ""))
+            elif message["method"] == "item/reasoning/delta":
+                self._append_live(tid, params.get("turnId"), "reasoning", params.get("delta", ""))
+            elif message["method"] == "item/completed" and params.get("type") == "reasoning":
+                live = self._live.get(tid)
+                if live and live.get("turn_id") == params.get("turnId"):
+                    live["reasoning_complete"] = True
+                    live["updated_at"] = time.time()
+            elif message["method"] == "turn/completed":
                 self._live.pop(tid, None)
 
     def start(self) -> dict:
@@ -116,12 +132,11 @@ class AppServerProcess:
                     "initialize",
                     {
                         "clientInfo": {"name": "vectorvein-desktop", "title": "VectorVein"},
-                        "capabilities": {"experimentalApi": False, "optOutNotificationMethods": []},
+                        "capabilities": {"experimentalApi": False, "optOutNotificationMethods": [], "reasoning": True},
                     },
                 )
                 self._protocol_version = response["protocolVersion"]
                 self._notify("initialized")
-                self.request("model/list", {})
                 return self.status()
             except Exception:
                 self._stop()

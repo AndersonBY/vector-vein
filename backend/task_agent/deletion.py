@@ -1,6 +1,8 @@
 """Delete quiescent task history while preserving every workspace file."""
 from __future__ import annotations
 
+import json
+
 from .projection import build_timeline, project_event
 
 
@@ -34,13 +36,67 @@ def validate_tasks(store, tasks):
             raise DeletionConflict('active_command')
 
 
+def _purge_sessions(task_root, tasks):
+    from vv_agent.session.content_runtime import durable_content_store
+    from vv_agent.session.deletion import Principal, SessionDeletionStore
+    from vv_agent.session.projection import hydration_for_session_store, project_records
+    from .session_storage import LEDGER_NAME, open_session_store
+
+    if not (task_root / LEDGER_NAME).is_file():
+        if any(task["config_snapshot"].get("session_format") == "S1" and task["status"] != "PENDING" for task in tasks):
+            raise DeletionConflict("unsupported_store")
+        return
+    with open_session_store(task_root) as sdk:
+        tenant = sdk.tenant_id
+        deletion = SessionDeletionStore(sdk, durable_content_store(sdk))
+        roots = {}
+        for task in tasks:
+            root = task["thread_id"]
+            rows = sdk.connection.execute("""
+                WITH RECURSIVE owned(id) AS (
+                    SELECT session_id FROM sk_session WHERE tenant_id=? AND session_id=?
+                    UNION SELECT s.session_id FROM sk_session s JOIN owned ON s.parent_session_id=owned.id
+                    WHERE s.tenant_id=?
+                )
+                SELECT s.session_id, s.deletion_state,
+                    s.phase NOT IN ('idle','closed') OR coalesce(s.lease_until_ms,0)>session_now_ms()
+                    OR EXISTS(SELECT 1 FROM sk_inbox i WHERE i.tenant_id=s.tenant_id
+                        AND i.session_id=s.session_id AND consumed_seq IS NULL)
+                FROM sk_session s JOIN owned ON s.session_id=owned.id WHERE s.tenant_id=?
+            """, (tenant, root, tenant, tenant)).fetchall()
+            if not rows and task["config_snapshot"].get("session_format") == "S1":
+                # The SDK may have committed before the product transaction was interrupted.
+                deletion.verify_tombstones(tenant, root)
+                continue
+            if rows and all(state == 'purging' for _, state, _ in rows):
+                # Keys may already be gone. purge_session verifies the signed scope
+                # and original actor before continuing an explicitly confirmed purge.
+                pending = sdk.connection.execute(
+                    "SELECT actor FROM sk_tombstone WHERE tenant_id=? AND session_id=? AND scope_root_session_id=?",
+                    (tenant, root, root),
+                ).fetchone()
+                if pending is None:
+                    raise DeletionConflict("unsupported_store")
+                roots[root] = Principal.from_dict(json.loads(pending[0]))
+                continue
+            if any(busy for _, _, busy in rows):
+                raise DeletionConflict('engine_busy')
+            for sid, state, _ in rows:
+                if state != 'live':
+                    raise DeletionConflict('engine_busy')
+                _, records, _ = sdk.read_state(sid)
+                if sid == root:
+                    roots[root] = Principal.from_dict(records[0].record.payload["principal"])
+                events = project_records(records, hydration=hydration_for_session_store(sdk, sid))
+                timeline, _ = build_timeline([item for event in events if (item := project_event(event.to_dict())) is not None])
+                if any(item.get('command_status') in {'running', 'stopping', 'unknown'} for item in timeline):
+                    raise DeletionConflict('active_command')
+        for root, actor in roots.items():
+            deletion.purge_session(tenant, root, actor=actor)
+
+
 def delete_history(store, task_root, tasks, *, project=None, expected_task_count=None):
-    ledger = task_root / 'sessions.db'
     with store.connect() as connection:
-        if ledger.exists():
-            connection.execute('ATTACH DATABASE ? AS execution', (str(ledger),))
-            if connection.execute('PRAGMA execution.user_version').fetchone()[0] != 3:
-                raise DeletionConflict('unsupported_store')
         connection.execute('BEGIN IMMEDIATE')
         if project is not None:
             current = connection.execute('SELECT * FROM task_projects WHERE project_id=?', (project['project_id'],)).fetchone()
@@ -55,35 +111,16 @@ def delete_history(store, task_root, tasks, *, project=None, expected_task_count
             raise DeletionConflict('changed')
         connection.execute('CREATE TEMP TABLE deleting_tasks(tid TEXT PRIMARY KEY,thread_id TEXT)')
         connection.executemany('INSERT INTO deleting_tasks VALUES(?,?)', [(task['tid'], task['thread_id']) for task in tasks])
-        if ledger.exists():
-            # vv-agent 0.33.1 has no delete RPC. Fence its pinned SQLite v3 writers before purging history.
-            connection.execute('''CREATE TEMP TABLE deleting_sessions AS WITH RECURSIVE owned(session_id) AS (
-                SELECT session_id FROM execution.sk_session WHERE session_id IN (SELECT thread_id FROM deleting_tasks)
-                UNION SELECT s.session_id FROM execution.sk_session s JOIN owned ON s.parent_session_id=owned.session_id
-            ) SELECT session_id FROM owned''')
-            busy = connection.execute('''SELECT 1 FROM execution.sk_session WHERE session_id IN (SELECT session_id FROM deleting_sessions)
-                AND (phase NOT IN ('idle','closed') OR (lease_until_ms IS NOT NULL AND lease_until_ms>unixepoch('now')*1000)) LIMIT 1''').fetchone()
-            pending = connection.execute('''SELECT 1 FROM execution.sk_inbox WHERE session_id IN (SELECT session_id FROM deleting_sessions)
-                AND consumed_seq IS NULL LIMIT 1''').fetchone()
-            if busy or pending:
-                raise DeletionConflict('engine_busy')
-            sessions = connection.execute('SELECT session_id FROM deleting_sessions').fetchall()
-            if sessions:
-                from vv_agent.session.sqlite import SQLiteStore
-                from vv_agent.session.projection import project_records
-                with SQLiteStore.standalone(str(ledger)) as sdk:
-                    for session in sessions:
-                        _, records, _ = sdk.read_state(session['session_id'])
-                        events = [projected for event in project_records(records) if (projected := project_event(event.to_dict())) is not None]
-                        timeline, _ = build_timeline(events)
-                        if any(item.get('command_status') in {'running', 'stopping', 'unknown'} for item in timeline):
-                            raise DeletionConflict('active_command')
-            for table in ('sk_inbox', 'sk_consumer', 'sk_commit', 'sk_record', 'sk_session'):
-                connection.execute(f'DELETE FROM execution.{table} WHERE session_id IN (SELECT session_id FROM deleting_sessions)')
         for table in ('task_projection', 'task_events', 'task_commands', 'task_workflow_jobs', 'task_mcp_jobs', 'task_model_failures', 'task_risk_reviews', 'task_completion_effects', 'messages'):
             connection.execute(f'DELETE FROM {table} WHERE task_id IN (SELECT tid FROM deleting_tasks)')
         connection.execute('DELETE FROM tasks WHERE tid IN (SELECT tid FROM deleting_tasks)')
         if project is not None:
             connection.execute("DELETE FROM task_schedules WHERE json_extract(data, '$.project_id')=?", (project['project_id'],))
             connection.execute('DELETE FROM task_projects WHERE project_id=?', (project['project_id'],))
+        # Apply all reversible business changes before the SDK destroys any session key.
+        from .session_storage import UnsupportedSessionStore
+        try:
+            _purge_sessions(task_root, tasks)
+        except UnsupportedSessionStore as error:
+            raise DeletionConflict("unsupported_store") from error
     return {'deleted': True, 'task_ids': [task['tid'] for task in tasks], 'project_id': project['project_id'] if project else None}

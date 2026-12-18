@@ -40,7 +40,7 @@ cloud marketplaces, organization administration and hosted-provider OAuth are se
 
 ### Skills
 
-Use vv-agent 0.33.1's public Skill parser/validator, metadata `available_skills`, and
+Use vv-agent 1.3.0's public Skill parser/validator, metadata `available_skills`, and
 built-in `activate_skill`. Inspect the actual SDK prompt and child-agent propagation
 before assembly. A Skill describes instructions and resources; it does not grant shell,
 write access or MCP tools independently of the task's existing permissions.

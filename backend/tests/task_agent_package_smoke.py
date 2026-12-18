@@ -40,14 +40,15 @@ def smoke(cli: Path, version: str):
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
                 "clientInfo": {"name": "桌面验收"},
-                "capabilities": {"experimentalApi": False, "optOutNotificationMethods": []},
+                "capabilities": {"experimentalApi": False, "optOutNotificationMethods": [], "reasoning": True},
             },
         }
         output = run("task-agent", "serve", input=json.dumps(request, ensure_ascii=False) + "\n")
         responses = [json.loads(line) for line in output.splitlines() if line.strip()]
         response = next(item for item in responses if item.get("id") == 1)
         assert response["result"]["protocolVersion"] == "v5"
-        assert (workspace / "data/task-agent/sessions.db").is_file()
+        assert response["result"]["capabilities"]["reasoning"] is True
+        assert (workspace / "data/task-agent/sessions-s1.db").is_file()
 
 
 if __name__ == "__main__":

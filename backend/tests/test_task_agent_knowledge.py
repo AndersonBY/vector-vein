@@ -455,17 +455,16 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from task_agent.host import DesktopTaskAgentHost
 from vv_agent.app_server import AppServer, StdioJsonlTransport
-from vv_agent.session.sqlite import SQLiteStore
+from task_agent.session_storage import open_session_store
 root = Path(sys.argv[2])
 host = DesktopTaskAgentHost(root, settings_loader=lambda: json.loads(sys.argv[3]))
-store = SQLiteStore(str(root / 'sessions.db'))
-server = AppServer(transport=StdioJsonlTransport(), host=host, store=store)
-try:
-    server.run_forever()
-finally:
-    host.shutdown()
-    server.kernel.close()
-    store.connection.close()
+with open_session_store(root, create=True) as store:
+    server = AppServer(transport=StdioJsonlTransport(), host=host, store=store, worker_level=3)
+    try:
+        server.run_forever()
+    finally:
+        host.shutdown()
+        server.kernel.close()
 assert 'qdrant_client' not in sys.modules
 """
     process = AppServerProcess(owner.root, timeout=20, command=[

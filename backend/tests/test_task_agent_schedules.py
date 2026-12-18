@@ -112,6 +112,22 @@ def test_continue_keeps_one_thread_applies_selection_each_turn_and_hides_restore
     assert service.store.get_task(first["tid"])["hidden"] == 1
 
 
+def test_legacy_task_cannot_be_bound_or_replayed_by_a_saved_schedule(service):
+    original = service.create_task({"input_id": "previous", "goal": "Original conversation",
+                                    "model_provider": "Local", "model": "fixture"})["task"]
+    binding = payload(run_mode="continue", existing_task_id=original["tid"])
+    service.scheduler.save(binding)
+    snapshot = dict(original["config_snapshot"])
+    del snapshot["session_format"]
+    service.store.update_task(original["tid"], config_snapshot=json.dumps(snapshot))
+    before = len(service.process.calls)
+    with pytest.raises(ScheduleError, match="archived"):
+        service.scheduler.save(binding)
+    run(service)
+    assert service.scheduler.get("daily")["last_run"]["error_code"] == "archived"
+    assert len(service.process.calls) == before
+
+
 def test_schedule_can_bind_an_existing_hidden_task_and_continue_its_history(service):
     original = service.create_task({"input_id": "already_exists", "goal": "Original conversation", "model_provider": "Local", "model": "fixture"})["task"]
     service.store.update_task(original["tid"], hidden=1)

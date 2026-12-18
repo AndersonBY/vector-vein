@@ -48,15 +48,17 @@ def test_task_agent_server_creates_empty_session_store(tmp_path):
     cli = Path(__file__).resolve().parents[1] / "cli.py"
     message = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"clientInfo": {"name": "空工作区验收"}, "capabilities": {"experimentalApi": False, "optOutNotificationMethods": []}},
+        "params": {"clientInfo": {"name": "空工作区验收"}, "capabilities": {"experimentalApi": False, "optOutNotificationMethods": [], "reasoning": True}},
     })
     result = subprocess.run(
         [sys.executable, str(cli), "--workspace", str(tmp_path), "task-agent", "serve"],
         input=message + "\n", capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert json.loads(result.stdout)["result"]["protocolVersion"] == "v5"
-    assert (tmp_path / "data" / "task-agent" / "sessions.db").is_file()
+    response = json.loads(result.stdout)
+    assert response["result"]["protocolVersion"] == "v5"
+    assert response["result"]["capabilities"]["reasoning"] is True
+    assert (tmp_path / "data" / "task-agent" / "sessions-s1.db").is_file()
 
 
 def test_scheduled_agent_uses_real_app_server_project_continuation_and_completion_options(tmp_path):
@@ -94,7 +96,7 @@ def test_task_agent_full_flow_restarts_and_preserves_business_history(tmp_path):
         assert json.loads(result.stdout) == {"status": "COMPLETED", "messages": 4}
         assert len(MockModelHandler.requests) == 2
         assert all(request["reasoning_effort"] == "max" for request in MockModelHandler.requests)
-        assert (tmp_path / "data" / "task-agent" / "sessions.db").is_file()
+        assert (tmp_path / "data" / "task-agent" / "sessions-s1.db").is_file()
         assert (tmp_path / "data" / "task-agent" / "tasks.db").is_file()
     finally:
         server.shutdown()

@@ -96,10 +96,10 @@ try:
     service.act({"task_id": "cancel", "turn_id": cancelling["task"]["current_turn_id"], "action_id": "cancel-children", "action": {"kind": "cancel"}})
     cancelled = wait_for(service, "INTERRUPTED", "cancel")
     assert cancelled["state"]["pendingInteraction"] is None
-    from vv_agent.session.sqlite import SQLiteStore
+    from task_agent.session_storage import open_session_store
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        with SQLiteStore.standalone(str(service.task_root / "sessions.db")) as store:
+        with open_session_store(service.task_root) as store:
             states = [store.read_state(child_id)[0] for child_id in child_ids]
         if all(state.active_turn_id is None for state in states):
             break

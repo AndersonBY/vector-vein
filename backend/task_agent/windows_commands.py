@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from vv_agent.runtime.processes import snapshot_captured_output
+from vv_agent.runtime.local_environment._processes import snapshot_captured_output
 from vv_agent.runtime.shell import prepare_shell_execution
 from vv_agent.tools.handlers.background import background_command_result
 from vv_agent.tools.handlers.common import builtin_error
@@ -189,7 +189,7 @@ class WindowsCommands:
             if session is not None:
                 with session.lock:
                     session.done.set()
-                    job.close()
+                    session.job.close()
             elif job:
                 job.close()
             if capture:
@@ -323,7 +323,7 @@ class WindowsCommands:
                     output_truncated=preview.truncated,
                     output_json_bytes=preview.json_bytes,
                 )
-                if preview.truncated:
+                if artifact is not None:
                     payload.update(
                         output_original_bytes=preview.original_bytes,
                         output_visible_bytes=preview.visible_bytes,

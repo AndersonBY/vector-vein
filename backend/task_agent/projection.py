@@ -18,6 +18,11 @@ def project_event(event: dict) -> dict | None:
     if kind == "diagnostic" and event.get("code") == "cycle_llm_response":
         text = event.get("details", {}).get("assistant_message", "")
         return {**common, "kind": "assistant", "text": text} if text else None
+    if kind in {"reasoning_delta", "assistant_delta"}:
+        delta = event.get("delta", "")
+        if not isinstance(delta, str) or not delta:
+            return None
+        return {**common, "kind": "reasoning" if kind == "reasoning_delta" else "assistant_delta", "text": delta, "final": False}
     if kind in {"tool_call_planned", "tool_call_started", "tool_call_completed"}:
         data = {key: event.get(key) for key in (
             "tool_name", "tool_call_id", "arguments", "status", "duration_ms", "error_code",
@@ -65,6 +70,7 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
     todos = []
     children = {}
     last_assistant = {}
+    last_reasoning = {}
     for event in events:
         kind = event["kind"]
         turn = event["turn_id"]
@@ -85,6 +91,23 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                 tool["status"] = "running"
             if kind == "tool_call_completed" and event.get("status") == "success" and event["tool_name"] == "todo_write":
                 todos = tool.get("arguments", {}).get("todos", [])
+        elif kind == "reasoning":
+            key = (turn, event.get("cycle"))
+            previous = last_reasoning.get(key)
+            if previous is None:
+                previous = {**event, "kind": "reasoning", "text": event.get("text", ""), "final": False}
+                timeline.append(previous)
+                last_reasoning[key] = previous
+            else:
+                previous["text"] = previous.get("text", "") + event.get("text", "")
+        elif kind == "assistant_delta":
+            previous = last_assistant.get(turn)
+            if previous is None:
+                previous = {**event, "kind": "assistant", "text": event.get("text", ""), "final": False}
+                timeline.append(previous)
+                last_assistant[turn] = previous
+            else:
+                previous["text"] = previous.get("text", "") + event.get("text", "")
         elif kind in {"assistant", "final"}:
             text = event.get("text")
             if text is None or text == "":
@@ -93,8 +116,18 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                 last_assistant[turn]["final"] = True
                 continue
             response = {**event, "kind": "assistant", "final": kind == "final"}
-            timeline.append(response)
-            last_assistant[turn] = response
+            previous = last_assistant.get(turn)
+            if previous is not None and (previous.get("text") == text or text.startswith(previous.get("text", ""))):
+                previous["text"] = text
+                previous["final"] = kind == "final"
+            else:
+                timeline.append(response)
+                last_assistant[turn] = response
+            if kind == "final":
+                for key, reasoning in reversed(list(last_reasoning.items())):
+                    if key[0] == turn:
+                        reasoning["final"] = True
+                        break
         elif kind not in {"model_failure", "model_success"}:
             timeline.append(event)
     command_states = {}

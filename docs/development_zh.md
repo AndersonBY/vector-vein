@@ -11,11 +11,11 @@
 - **后端环境**
   - **Python**：`>=3.12, <3.13`（固定使用 Python 3.12）
   - **包管理器**：[PDM](https://pdm.fming.dev/latest/#installation)
-  - 核心运行时依赖基线：`vv-agent==0.33.1`、`vv-llm==0.9.0`、`mcp==2.3.0`、`pywebview>=6.2.1`、`qdrant-client>=1.20.0`
+  - 核心运行时依赖基线：`vv-agent==1.3.0`（Contract 45.0.0）、`vv-llm==0.10.13`、`mcp==2.3.0`、`pywebview>=6.2.1`、`qdrant-client>=1.20.1`
 - **前端环境**
   - **Node.js**：`22.x`
-  - **包管理器**：`pnpm 10`
-  - 技术栈：Vue 3.5 + Vite 8 + Pinia + Ant Design Vue 4 + Vue Flow
+  - **包管理器**：`pnpm 11.0.8`
+  - 技术栈：Vue 3.5 + Vite 8 + Pinia 4 + Vue Router 5 + Ant Design Vue 4 + Vue Flow
 
 ### 系统级依赖（macOS / Linux）
 

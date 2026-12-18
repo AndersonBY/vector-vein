@@ -37,6 +37,8 @@ def parser():
     groups.add_parser("init", help="Initialize the workspace without opening a GUI")
     task_agent = groups.add_parser("task-agent").add_subparsers(dest="command", required=True)
     task_agent.add_parser("serve", help="Run the desktop Task Agent App Server over stdio")
+    audit = task_agent.add_parser("audit", help="Verify the signed task ledger and export content-free audit records")
+    audit.add_argument("task_id")
     commands = groups.add_parser("workflow").add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list")
     listing.add_argument("--search", default="")
@@ -246,12 +248,19 @@ def main(argv=None):
     os.chdir(args.workspace)
     code = 2
     try:
-        if args.group == "task-agent":
+        if args.group == "task-agent" and args.command == "serve":
             from task_agent.server import serve
             return serve()
         with contextlib.redirect_stdout(sys.stderr):
-            initialize()
-            result, code = execute(args)
+            if args.group == "task-agent":
+                from task_agent.session_storage import audit_session
+                from task_agent.service import required_id
+                from utilities.config import config
+                result = audit_session(Path(config.data_path).resolve() / "task-agent", required_id(args.task_id, "task ID"))
+                code = 0
+            else:
+                initialize()
+                result, code = execute(args)
     except Exception as exc:
         from utilities.upgrade_backup import UpgradeBackupError
 

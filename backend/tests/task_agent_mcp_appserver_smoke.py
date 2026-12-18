@@ -533,8 +533,8 @@ try:
 finally:
     service_resumed.stop()
 
-# Verify no synthetic MCP secret or LLM key leaked into business DB or sessions.db
-for db_file in (workspace / "data" / "task-agent" / "tasks.db", workspace / "data" / "task-agent" / "sessions.db"):
+# Verify no synthetic MCP secret or LLM key leaked into business DB or sessions-s1.db
+for db_file in (workspace / "data" / "task-agent" / "tasks.db", workspace / "data" / "task-agent" / "sessions-s1.db"):
     if db_file.exists():
         with sqlite3.connect(str(db_file)) as conn_check:
             tables = [
