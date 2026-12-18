@@ -132,7 +132,18 @@ export function taskConversationRows(entries) {
       rows.push({ id: `history:${steps[0].id}`, kind: 'history', entries: [...steps], attention,
         cycles: new Set(steps.map(item => item.cycle).filter(Number.isFinite)).size,
         duration: Number.isFinite(duration) ? Math.max(0, Math.floor(duration / 1000)) : 0 })
-    } else rows.push(...details)
+    } else {
+      // The simplified task view presents the activity summary before the
+      // live reasoning preview, matching the VectorVein task timeline.
+      const hasActivity = details.some(item => item.kind === 'activity')
+      const hasReasoning = details.some(item => item.kind === 'reasoning')
+      if (hasActivity && hasReasoning) {
+        details.sort((left, right) => (
+          (left.kind === 'activity' ? 0 : 1) - (right.kind === 'activity' ? 0 : 1)
+        ))
+      }
+      rows.push(...details)
+    }
     steps = []
   }
   for (const entry of entries) {

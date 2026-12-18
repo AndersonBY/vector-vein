@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { v4 as uuidv4 } from 'uuid'
 import TextOutput from '@/components/TextOutput.vue'
-import { Left, Send, PlayOne, HandleSquare, MenuUnfoldOne, Down, Robot, Time, ListOne, Refresh } from '@/icons'
+import { Left, Send, PlayOne, HandleSquare, ExpandLeft, More, Down, Robot, Refresh } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
 import { taskStatusClass, formatTaskTime } from '@/utils/taskAgentPresentation'
 import { isParkedMcpWait, mergeTaskTimeline, taskIsActive, taskNeedsPolling, taskFileLink } from '@/utils/taskAgentTimeline'
@@ -18,7 +18,6 @@ import TaskAgentPermissions from './TaskAgentPermissions.vue'
 import TaskAgentContextUsage from './TaskAgentContextUsage.vue'
 import TaskAgentModelError from './TaskAgentModelError.vue'
 import ModelPicker from '@/components/ModelPicker.vue'
-const TaskAgentInspector = defineAsyncComponent(() => import('./TaskAgentInspector.vue'))
 import { getChatModelOptions } from '@/utils/common'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 
@@ -89,13 +88,7 @@ const starting = computed(() => Boolean(detail.value?.start_pending))
 const active = computed(() => starting.value || taskIsActive(task.value?.status))
 const workflowWaiting = computed(() => task.value?.status === 'WAITING_FOR_WORKFLOW')
 const parkedMcpWaiting = computed(() => isParkedMcpWait(task.value, state.value, detail.value?.mcp_runs))
-const inspectorOpen = computed(() => route.query.inspector === '1')
-const setInspectorOpen = open => {
-  const query = { ...route.query }
-  if (open) query.inspector = '1'
-  else delete query.inspector
-  router.replace({ query })
-}
+const simplifiedMode = ref(true)
 const showThinking = computed(() => !archived.value && active.value && !question.value && !workflowWaiting.value && !parkedMcpWaiting.value && !syncError.value && task.value?.status !== 'PAUSED')
 const entries = computed(() => mergeTaskTimeline(detail.value?.messages, detail.value?.timeline, detail.value?.live).filter(entry => !(
   entry.kind === 'question' && entry.turn_id === state.value.pendingInteraction?.turnId && entry.text === state.value.pendingInteraction?.prompt
@@ -287,13 +280,13 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
 <template>
   <main ref="layout" class="task-detail-page" :class="{ 'is-resizing': resizing, 'workspace-visible': showWorkspace, 'narrow-layout': narrow }">
     <div v-show="!(narrow && showWorkspace)" class="task-conversation" :style="{ flexBasis: showWorkspace && !narrow ? leftWidth + '%' : '100%' }">
-      <nav class="detail-breadcrumb" :aria-label="t('workspace.taskAgentSpace.task_detail')"><router-link :to="backRoute">{{ task?.config_snapshot?.project?.name || t('workspace.taskAgentSpace.tasks') }}</router-link><span aria-hidden="true">/</span><span>{{ t('workspace.taskAgentSpace.task_detail') }}</span></nav>
       <header class="detail-header">
-        <IconButton type="text" :aria-label="t('workspace.taskAgentSpace.back_to_tasks')" @click="router.push(backRoute)" :text="t('workspace.taskAgentSpace.back_to_tasks')"><template #icon><Left /></template></IconButton>
-        <div class="detail-heading"><h1 :title="task?.title">{{ task?.title || t('workspace.taskAgentSpace.task_detail') }}</h1></div>
-        <span v-if="task" :class="['detail-status', taskStatusClass(task.status)]">{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.status_' + task.status) }}</span>
-        <IconButton v-if="task" class="inspector-toggle" :aria-label="t('workspace.taskAgentSpace.task_insight')" :aria-pressed="inspectorOpen" @click="setInspectorOpen(!inspectorOpen)" size="small" :text="t('workspace.taskAgentSpace.task_insight')"><template #icon><ListOne /></template></IconButton>
-        <IconButton class="workspace-toggle" :aria-label="t('workspace.taskAgentSpace.toggle_workspace')" :aria-pressed="showWorkspace" @click="showWorkspace = !showWorkspace" size="small" :text="t('workspace.taskAgentSpace.toggle_workspace')"><template #icon><MenuUnfoldOne /><small v-if="pendingTodos">{{ pendingTodos }}</small></template></IconButton>
+        <div class="detail-header-top">
+          <nav class="detail-breadcrumb" :aria-label="t('workspace.taskAgentSpace.task_detail')"><button type="button" class="back-button" @click="router.push(backRoute)"><Left /><span>{{ t('workspace.taskAgentSpace.agent_task_list') }}</span></button><span aria-hidden="true">/</span><span>{{ t('workspace.taskAgentSpace.agent_task_detail') }}</span></nav>
+          <div class="detail-actions"><IconButton class="workspace-toggle" :aria-label="t('workspace.taskAgentSpace.toggle_workspace')" :aria-pressed="showWorkspace" @click="showWorkspace = !showWorkspace" size="small" :text="t('workspace.taskAgentSpace.toggle_workspace')"><template #icon><ExpandLeft /><small v-if="pendingTodos">{{ pendingTodos }}</small></template></IconButton><IconButton size="small" type="text" :aria-label="t('workspace.taskAgentSpace.more')" :text="t('workspace.taskAgentSpace.more')"><template #icon><More /></template></IconButton></div>
+        </div>
+        <h1 class="detail-heading" :title="task?.title">{{ task?.title || t('workspace.taskAgentSpace.task_detail') }}</h1>
+        <div v-if="task" class="detail-identity"><span :class="['detail-status', taskStatusClass(task.status)]">{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.status_' + task.status) }}</span><span class="visibility-label">{{ t('workspace.taskAgentSpace.private') }}</span><span class="identity-divider" aria-hidden="true"></span><span class="identity-agent"><Robot />{{ task.config_snapshot?.agent_profile?.name || t('workspace.taskAgentSpace.general_agent') }}</span></div>
       </header>
       <div v-if="archived" class="sync-notice" role="status">{{ t('workspace.taskAgentSpace.archived_session') }}</div>
       <div v-else-if="syncError && !notFound && !starting" class="sync-notice" role="status"><span>{{ t(task?.status === 'PENDING' ? 'workspace.taskAgentSpace.start_failed' : 'workspace.taskAgentSpace.sync_error') }}</span><IconButton @click="task?.status === 'PENDING' ? submit('retry_start', { task_id: task.tid }) : detail?.recovery_required ? submit('recover', { task_id: task.tid }) : loadTask()" :text="t('workspace.taskAgentSpace.retry')"><template #icon><Refresh /></template></IconButton></div>
@@ -302,18 +295,14 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
         <a-spin :spinning="loading">
           <div v-if="task" class="task-content">
             <div class="task-overview">
-              <div class="overview-agent"><Robot /><span><small>{{ t('workspace.taskAgentSpace.agent') }}</small><strong>{{ task.config_snapshot?.agent_profile?.name || t('workspace.taskAgentSpace.general_agent') }}</strong></span></div>
-              <button v-if="task.config_snapshot?.skills?.length" type="button" class="overview-capability-chip" @click="openAgentSnapshot">{{ t('workspace.taskAgentSpace.profile_skill_count', { count: task.config_snapshot.skills.length }) }}</button>
-              <button v-if="task.config_snapshot?.mcp_tools?.length" type="button" class="overview-capability-chip" @click="openAgentSnapshot">{{ t('workspace.taskAgentSpace.profile_mcp_count', { count: task.config_snapshot.mcp_tools.length }) }}</button>
-              <time v-if="task.created_at"><Time />{{ formatTaskTime(task.created_at, locale) }}</time>
-              <span class="overview-cycles" :title="t('workspace.taskAgentSpace.max_cycles')">{{ task.config_snapshot?.agent_profile?.max_cycles > 0 ? t('workspace.taskAgentSpace.cycles', { count: cycleCount, max: task.config_snapshot.agent_profile.max_cycles }) : t('workspace.taskAgentSpace.cycles_unlimited', { count: cycleCount }) }}</span>
-              <button v-if="detail.todos?.length" type="button" @click="openPlan"><ListOne />{{ t('workspace.taskAgentSpace.plan') }} {{ detail.todos.filter(todo => todo.status === 'completed').length }}/{{ detail.todos.length }}</button>
+              <span class="cycle-summary">{{ t('workspace.taskAgentSpace.cycles') }} <b>{{ cycleCount }}</b></span><span class="overview-cycles" aria-hidden="true">{{ task.config_snapshot?.agent_profile?.max_cycles > 0 ? t('workspace.taskAgentSpace.cycles', { count: cycleCount, max: task.config_snapshot.agent_profile.max_cycles }) : t('workspace.taskAgentSpace.cycles_unlimited', { count: cycleCount }) }}</span><span>{{ t('workspace.taskAgentSpace.used_credits') }} <b>{{ detail.token_usage?.total_tokens || 0 }}</b></span><button type="button" class="overview-detail-link" @click="openAgentSnapshot">{{ t('workspace.taskAgentSpace.task_details_short') }} <span aria-hidden="true">›</span></button>
+              <div class="view-control" role="group" :aria-label="t('workspace.taskAgentSpace.simplified_mode')"><button type="button" :aria-pressed="simplifiedMode" @click="simplifiedMode = true">{{ t('workspace.taskAgentSpace.view_simplified') }}</button><button type="button" :aria-pressed="!simplifiedMode" @click="simplifiedMode = false">{{ t('workspace.taskAgentSpace.view_full') }}</button></div>
             </div>
             <div v-if="task.config_snapshot?.knowledge_bases?.length" class="task-knowledge-mounts"><strong>{{ t('knowledgeBase.mounted') }}</strong><a-space wrap><router-link v-for="base in task.config_snapshot.knowledge_bases" :key="base.kb_id" :to="{ name: 'KnowledgeBaseDetail', params: { kbId: base.kb_id } }">{{ base.name }}</router-link></a-space></div>
-            <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
+            <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" :task-status="task.status" :cycle-count="cycleCount" :simplified="simplifiedMode" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
             <TaskAgentWorkflowRuns :runs="detail.workflow_runs" :busy="busy" :disabled="archived || syncError || Boolean(pendingRequest)" @feedback="submit('workflow_feedback', { task_id: task.tid, action_id: id(), ...$event })" />
             <TextOutput v-if="active && detail.live?.text && !entries.some(entry => entry.kind === 'assistant' && entry.turn_id === detail.live.turn_id && entry.isStreaming)" :text="detail.live.text" :show-copy="false" />
-            <div v-if="showThinking" class="task-thinking-indicator" role="status" aria-live="polite"><span>{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.thinking') }}</span></div>
+            <div v-if="showThinking && !entries.some(entry => entry.kind === 'reasoning' && entry.isStreaming)" class="task-thinking-indicator" role="status" aria-live="polite"><span>{{ t(starting ? 'workspace.taskAgentSpace.starting' : 'workspace.taskAgentSpace.thinking') }}</span></div>
             <p v-if="task.status === 'PAUSED'" class="state-note">{{ t('workspace.taskAgentSpace.paused_description') }}</p>
             <a-alert v-if="!detail.model_rejection_only && ((state.unconfirmedCount > 0 && ['COMPLETED', 'FAILED', 'INTERRUPTED'].includes(task.status)) || detail.mcp_runs?.some(run => run?.status === 'UNKNOWN' || run?.dispatch_uncertain))" class="unconfirmed" type="warning" show-icon :message="t('workspace.taskAgentSpace.unconfirmed_work')" />
             <div v-if="!archived && (question || task.status === 'PAUSED' || workflowWaiting || parkedMcpWaiting)" class="task-controls"><span>{{ t(parkedMcpWaiting ? 'workspace.taskAgentSpace.mcp_unknown_wait_hint' : workflowWaiting ? 'workspace.taskAgentSpace.workflow_answer_above' : question?.kind === 'approval' ? 'workspace.taskAgentSpace.approval_above' : question ? 'workspace.taskAgentSpace.answer_above' : 'workspace.taskAgentSpace.continue_hint') }}</span><a-space v-if="task.status === 'PAUSED'"><IconButton size="small" type="primary" :disabled="starting || busy || syncError || Boolean(pendingRequest)" @click="takeAction({ kind: 'resume' })" :text="t('workspace.taskAgentSpace.resume')"><template #icon><PlayOne /></template></IconButton></a-space></div>
@@ -323,7 +312,7 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
           <a-empty v-else-if="notFound" :description="t('workspace.taskAgentSpace.not_found')" />
         </a-spin>
       </div>
-      <footer v-if="task && !archived" class="follow-up-area">
+      <footer v-if="task && !archived" class="follow-up-area" :data-task-active="active ? 'true' : 'false'">
         <div class="follow-up-inner">
           <div v-if="!following" class="jump-latest-position"><IconButton class="jump-latest" @click="scrollToLatest" size="small" :text="t('workspace.taskAgentSpace.latest')"><template #icon><Down /></template></IconButton></div>
           <div v-if="pendingRequest && !busy" class="request-retry" role="status"><span>{{ t('workspace.taskAgentSpace.request_uncertain') }}</span><IconButton @click="retryRequest" :text="t('workspace.taskAgentSpace.retry_request')"><template #icon><Refresh /></template></IconButton></div>
@@ -346,35 +335,33 @@ onBeforeUnmount(() => { generation++; settingsGeneration++; stopPolling(); if (p
       </footer>
     </div>
     <div v-if="task && showWorkspace && !narrow" class="workspace-resizer" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('workspace.taskAgentSpace.resize_workspace')" :aria-valuenow="Math.round(leftWidth)" :aria-valuemin="20" :aria-valuemax="80" @pointerdown="startResize" @pointermove="resize" @pointerup="endResize" @pointercancel="endResize" @lostpointercapture="endResize" @keydown="resizeKey" />
-    <TaskAgentWorkspace v-if="task" :key="task.tid" ref="workspace" :visible="showWorkspace" :style="{ flexBasis: narrow ? '100%' : (100 - leftWidth) + '%' }" :task-id="task.tid" :project="task.config_snapshot?.project" :todos="detail.todos" :entries="detail.timeline" :revision="state.projectionWatermark" :profile="task.config_snapshot?.agent_profile" :workflows="task.config_snapshot?.workflow_tools" :skills="task.config_snapshot?.skills" :mcp-tools="task.config_snapshot?.mcp_tools" :mcp-runs="detail.mcp_runs" @close="showWorkspace = false" />
-    <TaskAgentInspector v-if="inspectorOpen && task" :detail="detail" :task="task" @close="setInspectorOpen(false)" @refresh="loadTask(true)" />
+    <TaskAgentWorkspace v-if="task" :key="task.tid" ref="workspace" :visible="showWorkspace" :style="{ flexBasis: narrow ? '100%' : (100 - leftWidth) + '%' }" :task-id="task.tid" :project="task.config_snapshot?.project" :todos="detail.todos" :entries="detail.timeline" :revision="state.projectionWatermark" :profile="task.config_snapshot?.agent_profile" :workflows="task.config_snapshot?.workflow_tools" :skills="task.config_snapshot?.skills" :mcp-tools="task.config_snapshot?.mcp_tools" :mcp-runs="detail.mcp_runs" :detail="detail" :task="task" @close="showWorkspace = false" @refresh="loadTask(true)" />
   </main>
 </template>
 <style scoped>
 .task-knowledge-mounts { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; }
 .task-detail-page { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "Noto Sans SC", sans-serif; position: relative; display: flex; height: 100%; min-height: 0; overflow: hidden; background: var(--component-background); }
 .task-conversation { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: hidden; }
-.detail-breadcrumb { flex-shrink: 0; display: flex; align-items: center; gap: 7px; padding: 12px 24px 0; font-size: 11px; color: var(--site-secondary-text-color); }.detail-breadcrumb a { color: inherit; }.detail-breadcrumb a:hover { color: var(--color-primary); }
-.detail-header { flex-shrink: 0; display: flex; min-height: 48px; padding: 6px 16px 10px; align-items: center; gap: 8px; border-bottom: var(--light-border); }
-.detail-heading { min-width: 0; flex: 1; }.detail-heading h1 { margin: 0; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.detail-status { flex-shrink: 0; padding: 3px 8px; border-radius: 5px; font-size: 11px; white-space: nowrap; color: var(--site-secondary-text-color); background: var(--gray-background); }
-.detail-status.status-completed { color: #3c7c40; background: #edf7ed; }.detail-status.status-processing { color: #167d91; background: #e9f7fa; }.detail-status.status-attention { color: #9a6700; background: #fff5dc; }.detail-status.status-failed { color: #b4453c; background: #fff0ed; }
+.detail-header { flex-shrink: 0; padding: 16px 24px 14px; border-bottom: var(--light-border); background: var(--component-background); }
+.detail-header-top, .detail-actions, .detail-breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; }.detail-header-top { justify-content: space-between; margin-bottom: 12px; }.detail-breadcrumb { color: #8c969f; font-size: 12px; flex-wrap: wrap; }.back-button { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }.back-button svg { width: 14px; height: 14px; }.detail-breadcrumb a { color: inherit; }.detail-breadcrumb a:hover, .back-button:hover { color: var(--color-primary); }
+.detail-heading { margin: 0; color: var(--site-text-color); overflow-wrap: anywhere; font-size: 20px; font-weight: 600; line-height: 1.6; text-wrap: pretty; }.detail-status { flex-shrink: 0; padding: 0; border: 0; border-radius: 0; font-size: 12px; white-space: nowrap; background: transparent; }
+.detail-status.status-completed { color: #3c7c40; background: transparent; }.detail-status.status-processing { color: #1677ff; background: transparent; }.detail-status.status-attention { color: #9a6700; background: transparent; }.detail-status.status-failed { color: #b4453c; background: transparent; }
 :deep(.workspace-toggle) { position: relative; display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border: 0; border-radius: 5px; background: transparent; color: var(--site-secondary-text-color); cursor: pointer; }:deep(.workspace-toggle) small { position: absolute; right: -2px; top: -3px; padding: 0 4px; border-radius: 6px; background: var(--color-primary); color: #fff; font-size: 10px; }
-:deep(.inspector-toggle) { flex-shrink: 0; color: var(--site-secondary-text-color); }
+.detail-actions :deep(.icon-button-root) { color: #7f8b97; }
+.detail-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; color: #8996a1; font-size: 12px; }.visibility-label { color: #8996a1; }.identity-divider { width: 1px; height: 12px; background: #e3e8ec; }.identity-agent { display: inline-flex; align-items: center; gap: 5px; }.identity-agent svg { width: 14px; height: 14px; }
 .detail-content { flex: 1; min-height: 0; padding: 0 24px 48px; overflow-y: auto; overflow-x: hidden; }
 .task-content { display: flex; flex-direction: column; gap: 20px; max-width: 900px; margin: 0 auto; }
-.task-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 0; border-bottom: var(--light-border); font-size: 11px; color: var(--site-secondary-text-color); font-variant-numeric: tabular-nums; }
-.overview-agent { display: flex; align-items: center; gap: 8px; margin-right: auto; }.overview-agent > span { display: flex; flex-direction: column; gap: 3px; }.overview-agent strong { font-size: 12px; font-weight: 500; color: var(--site-text-color); }.task-overview time, .task-overview button { display: flex; align-items: center; gap: 5px; }.task-overview button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; }.overview-cycles { white-space: nowrap; }
+.task-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 11px 0; border-bottom: var(--light-border); font-size: 12px; color: #8996a1; font-variant-numeric: tabular-nums; }.task-overview b { color: #647581; font-weight: 500; }.overview-cycles { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }.overview-detail-link { display: inline-flex; align-items: center; gap: 5px; padding: 2px 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }.overview-detail-link:hover { color: var(--color-primary); }.view-control { display: flex; gap: 2px; margin-left: auto; padding: 2px; border-radius: 4px; background: #f3f5f6; }.view-control button { padding: 3px 8px; border: 0; border-radius: 3px; background: transparent; color: #8996a1; cursor: pointer; font-size: 12px; }.view-control button[aria-pressed='true'] { color: #4d6572; background: #fff; box-shadow: 0 1px 2px #00000008; }
 .sync-notice { flex-shrink: 0; display: flex; gap: 8px; padding: 6px 24px; align-items: center; justify-content: space-between; font-size: 13px; border-bottom: var(--light-border); }.task-thinking-indicator { align-self: flex-start; padding: 4px 2px 0; color: color-mix(in srgb, var(--site-text-color) 42%, transparent); font-size: 14px; font-weight: 700; letter-spacing: 0; }
 .task-thinking-indicator span { display: inline-block; color: var(--site-secondary-text-color); }
 .state-note { color: var(--site-secondary-text-color); padding: 12px 0; }.unconfirmed { margin-top: 12px; }
-.follow-up-area { flex-shrink: 0; padding: 12px 24px 20px; background: var(--component-background); }.follow-up-inner { position: relative; width: 100%; max-width: 900px; margin: 0 auto; }.task-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }.task-controls > span { color: var(--site-secondary-text-color); font-size: 12px; }
+.follow-up-area { flex-shrink: 0; padding: 12px 24px 20px; background: var(--component-background); }.follow-up-area[data-task-active='true'] { visibility: hidden; pointer-events: none; }.follow-up-inner { position: relative; width: 100%; max-width: 900px; margin: 0 auto; }.task-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }.task-controls > span { color: var(--site-secondary-text-color); font-size: 12px; }
 .follow-up-input { padding: 10px 14px; border: var(--border-color); border-radius: 12px; background: var(--gray-background); }.follow-up-input:focus-within { border-color: var(--color-primary); }.follow-up-input :deep(textarea) { border: 0; box-shadow: none; background: transparent; resize: none; line-height: 1.7; }
 .follow-up-input.with-interaction .composer-toolbar { padding-top: 0; }.composer-toolbar { display: flex; align-items: center; gap: 10px; padding-top: 8px; }.composer-right-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 68%; }.composer-right-actions :deep(.model-picker) { min-width: 0; }:deep(.composer-stop-btn) { flex-shrink: 0; }.settings-model-error { margin-bottom: 10px; }
 .request-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 13px; }.jump-latest-position { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); z-index: 2; } :deep(.jump-latest) { white-space: nowrap; display: flex; align-items: center; gap: 6px; padding: 8px 12px; border: var(--border-color); border-radius: 18px; background: var(--component-background); color: var(--site-text-color); cursor: pointer; box-shadow: 0 2px 8px #0000000d; }
 .workspace-resizer { position: relative; width: 6px; flex: 0 0 6px; margin: 0 -3px; z-index: 5; cursor: col-resize; touch-action: none; }.workspace-resizer::after { content: ''; position: absolute; top: calc(50% - 20px); left: 1px; width: 4px; height: 40px; border-radius: 2px; background: color-mix(in srgb, var(--site-text-color) 16%, transparent); }.workspace-resizer:hover::after, .workspace-resizer:focus-visible::after { background: var(--color-primary); }.is-resizing { cursor: col-resize; user-select: none; }
 button:focus-visible, .workspace-resizer:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.theme-dark .detail-status { background: #283332; color: #b9d2cc; }
-@media (max-width: 1100px) { .detail-content, .follow-up-area { padding-inline: 18px; }.overview-cycles { display: none; } }
-@media (max-width: 900px) { .detail-content, .follow-up-area { padding-inline: 16px; }.detail-header { padding-inline: 10px; } }
+.theme-dark .detail-status { background: transparent; color: #b9d2cc; }.theme-dark .view-control { background: #ffffff0a; }.theme-dark .view-control button[aria-pressed='true'] { background: #ffffff14; color: #bcc8d0; }
+@media (max-width: 1100px) { .detail-content, .follow-up-area { padding-inline: 18px; } }
+@media (max-width: 900px) { .detail-content, .follow-up-area { padding-inline: 16px; }.detail-header { padding-inline: 16px; }.detail-heading { font-size: 18px; } }
 </style>

@@ -9,7 +9,7 @@ import { formatTaskTime } from '@/utils/taskAgentPresentation'
 import { taskModelFailure } from '@/utils/taskAgentErrors'
 import { CheckOne, LoadingFour, Caution, Tool, Robot, Down, Copy } from '@/icons'
 import TaskAgentReasoning from './TaskAgentReasoning.vue'
-const props = defineProps({ entries: { type: Array, default: () => [] }, modelConfig: { type: Object, default: () => ({}) }, nested: Boolean })
+const props = defineProps({ entries: { type: Array, default: () => [] }, modelConfig: { type: Object, default: () => ({}) }, nested: Boolean, taskStatus: { type: String, default: '' }, cycleCount: { type: Number, default: 0 }, simplified: { type: Boolean, default: true } })
 const emit = defineEmits(['result', 'preview', 'subtask', 'layout-interaction'])
 const { t, te, locale } = useI18n()
 const expanded = ref(new Set())
@@ -21,7 +21,7 @@ const followsWithActivity = (entry, index) => {
   return entry.kind === 'assistant' && next?.kind === 'activity' && next.turn_id === entry.turn_id
     && entry.cycle === next.entries[0]?.cycle
 }
-const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? entry.attention
+const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? (!props.simplified || entry.attention)
 const toggleHistory = entry => {
   historyExpanded.value.set(entry.id, !historyIsExpanded(entry))
   emit('layout-interaction')
@@ -46,7 +46,6 @@ const copy = async entry => {
 </script>
 <template>
   <div class="task-timeline">
-    <div v-if="!nested" class="timeline-toolbar">{{ t('workspace.taskAgentSpace.task_progress') }}</div>
     <article v-for="(entry, index) in rows" :key="entry.id" class="timeline-entry" :class="[entry.kind, { 'before-activity': followsWithActivity(entry, index) }]" :data-entry-id="entry.id">
       <template v-if="entry.kind === 'history'">
         <button type="button" class="history-disclosure" :aria-expanded="historyIsExpanded(entry)" @click="toggleHistory(entry)">
@@ -54,7 +53,7 @@ const copy = async entry => {
           <Caution v-if="entry.attention" class="attention" />
           <small><span v-if="entry.duration">{{ t('workspace.taskAgentSpace.activity_duration', { seconds: entry.duration }) }}</span><span v-if="entry.cycles">{{ t('workspace.taskAgentSpace.activity_cycles', { count: entry.cycles }) }}</span></small>
         </button>
-        <TaskAgentTimeline v-if="historyIsExpanded(entry)" class="history-content" :entries="entry.entries" :model-config="modelConfig" nested @result="emit('result', $event)" @preview="emit('preview', $event)" @subtask="emit('subtask', $event)" @layout-interaction="emit('layout-interaction')" />
+        <TaskAgentTimeline v-if="historyIsExpanded(entry)" class="history-content" :entries="entry.entries" :model-config="modelConfig" :simplified="simplified" nested @result="emit('result', $event)" @preview="emit('preview', $event)" @subtask="emit('subtask', $event)" @layout-interaction="emit('layout-interaction')" />
       </template>
       <template v-else-if="entry.kind === 'reasoning'">
         <TaskAgentReasoning :entry="entry" @layout-interaction="emit('layout-interaction', $event)" />
@@ -67,7 +66,9 @@ const copy = async entry => {
       <template v-else-if="entry.kind === 'activity'">
         <button type="button" class="activity-summary" :aria-expanded="expanded.has(entry.id)" @click="toggle(entry.id)">
           <LoadingFour v-if="entry.entries.some(running)" spin /><Caution v-else-if="entry.entries.some(failed)" /><Tool v-else />
-          <span>{{ activityText(entry) }}</span><time>{{ formatTaskTime(entry.created_at, locale) }}</time><Down :class="{ rotated: expanded.has(entry.id) }" />
+          <span class="activity-label">{{ !nested && entry.entries.some(running) ? t('workspace.taskAgentSpace.intermediate_steps') : activityText(entry) }}</span>
+          <span v-if="!nested && entry.entries.some(running)" class="activity-meta"><strong>{{ taskStatus || 'PROCESSING' }}</strong><span>{{ t('workspace.taskAgentSpace.activity_cycles', { count: cycleCount || 1 }) }}</span></span>
+          <time v-else>{{ formatTaskTime(entry.created_at, locale) }}</time><Down :class="{ rotated: expanded.has(entry.id) }" />
         </button>
         <div v-if="expanded.has(entry.id)" class="activity-items">
           <button v-for="tool in entry.entries" :key="tool.id" type="button" class="tool-row" @click="emit('result', tool)">
@@ -86,16 +87,15 @@ const copy = async entry => {
   </div>
 </template>
 <style scoped>
-.task-timeline { display: flex; flex-direction: column; min-width: 0; }
-.timeline-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 8px 0 20px; font-size: 12px; color: var(--site-secondary-text-color); }
+.task-timeline { display: flex; flex-direction: column; min-width: 0; padding: 0 24px; }
 .history-disclosure { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px; padding: 4px 0; border: 0; border-bottom: var(--light-border); background: transparent; color: var(--site-secondary-text-color); text-align: left; cursor: pointer; font-size: 13px; }
 .history-disclosure > svg { width: 14px; height: 14px; flex-shrink: 0; }.history-disclosure .collapsed { transform: rotate(-90deg); }.history-disclosure small { display: flex; gap: 9px; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }.history-content { padding: 0 12px; }
-.timeline-entry { min-width: 0; margin: 10px 0; overflow-wrap: anywhere; }
+.timeline-entry { min-width: 0; margin: 12px 0; overflow-wrap: anywhere; }
 .timeline-entry.before-activity { position: relative; margin-bottom: 0; }
 .timeline-entry.before-activity + .timeline-entry.activity { margin-top: 4px; }
 .before-activity > .message-actions { position: absolute; bottom: 100%; right: 0; margin: 0; background: var(--component-background); }
-.timeline-entry.user { align-self: flex-end; max-width: 85%; margin: 8px 0 18px auto; }
-.user .message-content { padding: 12px 16px; border-radius: 18px 18px 4px 18px; background: linear-gradient(135deg, #95de64, #b7eb8f); color: #2f2f2f; }
+.timeline-entry.user { align-self: flex-end; min-width: 300px; max-width: 70%; margin: 8px 0 54px auto; }
+.user .message-content { width: max-content; max-width: 100%; min-width: 255px; padding: 12px 16px; border-radius: 18px 18px 4px 18px; background: linear-gradient(135deg, #95de64, #b7eb8f); color: #2f2f2f; box-shadow: 0 2px 8px #95de6433; }
 .user-text { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .message-content { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; word-break: break-word; }
 .message-content :deep(.markdown-body) { font-family: inherit; font-size: 14px; background: transparent; color: inherit; }
@@ -106,8 +106,8 @@ const copy = async entry => {
 .user .message-actions { justify-content: flex-end; }
 .message-actions :deep(button) { display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.activity-summary, .tool-row, .subtask-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 8px 0; border: 0; background: transparent; color: var(--site-secondary-text-color); text-align: left; cursor: pointer; font-size: 13px; line-height: 1.5; }
-.activity-summary > span:first-of-type { flex: 1; }
+.activity-summary, .tool-row, .subtask-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 7px 0; border: 0; background: transparent; color: var(--site-secondary-text-color); text-align: left; cursor: pointer; font-size: 13px; line-height: 1.5; }
+.activity-label { flex: 1; }.activity-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 11px; white-space: nowrap; }.activity-meta strong { color: var(--site-secondary-text-color); font-size: 11px; font-weight: 500; }.activity-meta span { color: var(--site-secondary-text-color); }
 .activity-summary time { font-size: 11px; visibility: hidden; }.activity-summary:hover time, .activity-summary:focus-visible time { visibility: visible; }
 .activity-summary > svg, .tool-row > svg, .subtask-row > svg { flex-shrink: 0; width: 15px; height: 15px; }
 .activity-summary .rotated { transform: rotate(180deg); }
@@ -129,4 +129,5 @@ button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 
 }
 @media (hover: hover) and (pointer: fine) { .tool-row:hover, .message-actions :deep(button):hover, .subtask-row:hover { background: var(--more-hover-background); }.activity-summary:hover { color: var(--site-text-color); } }
 .theme-dark .user .message-content { background: #263b32; color: #d5dfd9; box-shadow: inset 0 0 0 1px #3a5245; }
+@media (max-width: 640px) { .task-timeline { padding: 0; }.timeline-entry.user { min-width: 0; max-width: 90%; }.user .message-content { min-width: 0; } }
 </style>

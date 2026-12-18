@@ -6,7 +6,7 @@ import { Close, Refresh, RadarThree, CheckOne, Caution, Tool, Robot, Time } from
 import { formatTaskTime } from '@/utils/taskAgentPresentation'
 import { taskAgentAPI } from '@/api/taskAgent'
 
-const props = defineProps({ detail: { type: Object, default: null }, task: { type: Object, default: null } })
+const props = defineProps({ detail: { type: Object, default: null }, task: { type: Object, default: null }, embedded: Boolean })
 const emit = defineEmits(['close', 'refresh'])
 const { t, locale } = useI18n()
 const activeTab = ref('overview')
@@ -47,10 +47,10 @@ watch(() => props.task?.tid, () => { contextData.value = null; if (activeTab.val
 </script>
 
 <template>
-  <aside class="task-inspector" aria-live="polite">
+  <aside class="task-inspector" :class="{ embedded }" aria-live="polite">
     <header class="inspector-header">
       <div class="inspector-title"><RadarThree /><div><h2>{{ t('workspace.taskAgentSpace.task_insight_title') }}</h2><p>{{ task?.title || t('workspace.taskAgentSpace.task_insight') }}</p></div></div>
-      <div class="inspector-actions"><IconButton size="small" :text="t('workspace.taskAgentSpace.task_insight_refresh')" :aria-label="t('workspace.taskAgentSpace.task_insight_refresh')" @click="emit('refresh')"><template #icon><Refresh /></template></IconButton><IconButton size="small" :text="t('workspace.taskAgentSpace.task_insight_close')" :aria-label="t('workspace.taskAgentSpace.task_insight_close')" @click="emit('close')"><template #icon><Close /></template></IconButton></div>
+      <div class="inspector-actions"><IconButton size="small" :text="t('workspace.taskAgentSpace.task_insight_refresh')" :aria-label="t('workspace.taskAgentSpace.task_insight_refresh')" @click="emit('refresh')"><template #icon><Refresh /></template></IconButton><IconButton v-if="!embedded" size="small" :text="t('workspace.taskAgentSpace.task_insight_close')" :aria-label="t('workspace.taskAgentSpace.task_insight_close')" @click="emit('close')"><template #icon><Close /></template></IconButton></div>
     </header>
     <nav class="inspector-tabs" :aria-label="t('workspace.taskAgentSpace.task_insight')">
       <button v-for="tab in tabs" :key="tab" type="button" :class="{ active: activeTab === tab }" @click="activeTab = tab">{{ t('workspace.taskAgentSpace.task_insight_' + tab) }}</button>
@@ -75,6 +75,7 @@ watch(() => props.task?.tid, () => { contextData.value = null; if (activeTab.val
 
 <style scoped>
 .task-inspector { position: absolute; z-index: 20; inset: 0 0 0 auto; display: flex; width: min(440px, 92vw); flex-direction: column; border-left: var(--light-border); background: var(--component-background); box-shadow: -12px 0 32px #00000012; }
+.task-inspector.embedded { position: static; z-index: auto; width: 100%; height: 100%; min-height: 0; border-left: 0; box-shadow: none; }
 .inspector-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 18px 14px; border-bottom: var(--light-border); }
 .inspector-title { display: flex; min-width: 0; align-items: flex-start; gap: 10px; }.inspector-title > svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--color-primary); }.inspector-title h2 { margin: 0; font-size: 15px; }.inspector-title p { max-width: 270px; margin: 3px 0 0; overflow: hidden; color: var(--site-secondary-text-color); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }.inspector-actions { display: flex; gap: 2px; }
 .inspector-tabs { display: flex; gap: 2px; overflow-x: auto; padding: 8px 12px; border-bottom: var(--light-border); }.inspector-tabs button { flex: 0 0 auto; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--site-secondary-text-color); cursor: pointer; font-size: 12px; }.inspector-tabs button.active { background: var(--gray-background); color: var(--site-text-color); font-weight: 600; }

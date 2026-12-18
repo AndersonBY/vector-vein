@@ -1,15 +1,16 @@
 <script setup>
 import IconButton from '@/components/IconButton.vue'
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { DocDetail, FolderOpen, OpenExternal, Refresh, CheckOne, CircleFourLine, LoadingFour, Plus, Close, OffScreenOne, FullScreenOne, Tool, Robot, ListOne, Down } from '@/icons'
+import { DocDetail, FolderOpen, OpenExternal, Refresh, CheckOne, CircleFourLine, LoadingFour, Plus, Close, OffScreenOne, FullScreenOne, Tool, Robot, ListOne, RadarThree, Down } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
 import { commandStatus, fileSize, isMcpUnknown, toolDisplaySummary, toolResultPresentation, taskFileLink, toolStatusKey } from '@/utils/taskAgentTimeline'
 import TextOutput from '@/components/TextOutput.vue'
 import VueMarkdown from 'vue-markdown-render'
-const props = defineProps({ taskId: { type: String, default: '' }, projectId: { type: String, default: '' }, todos: { type: Array, default: () => [] }, revision: [Number, String], profile: Object, project: Object, workflows: { type: Array, default: () => [] }, skills: { type: Array, default: () => [] }, mcpTools: { type: Array, default: () => [] }, mcpRuns: { type: Array, default: () => [] }, entries: { type: Array, default: () => [] }, visible: { type: Boolean, default: true } })
-const emit = defineEmits(['close'])
+const TaskAgentInspector = defineAsyncComponent(() => import('./TaskAgentInspector.vue'))
+const props = defineProps({ taskId: { type: String, default: '' }, projectId: { type: String, default: '' }, todos: { type: Array, default: () => [] }, revision: [Number, String], profile: Object, project: Object, workflows: { type: Array, default: () => [] }, skills: { type: Array, default: () => [] }, mcpTools: { type: Array, default: () => [] }, mcpRuns: { type: Array, default: () => [] }, entries: { type: Array, default: () => [] }, detail: { type: Object, default: null }, task: { type: Object, default: null }, visible: { type: Boolean, default: true } })
+const emit = defineEmits(['close', 'refresh'])
 const { t, te } = useI18n()
 const uid = useId()
 const tabbar = ref(null)
@@ -94,8 +95,8 @@ const displayPath = path => {
   return root ? root.replaceAll('\\', '/').replace(/\/$/, '') + '/' + match[2] : path
 }
 const toolTitle = entry => entry?.display_name || (te('workspace.taskAgentSpace.tool_' + entry?.tool_name) ? t('workspace.taskAgentSpace.tool_' + entry.tool_name) : entry?.tool_name || '')
-const tabTitle = tab => tab.kind === 'file' ? fileFor(tab).name : tab.kind === 'tool' ? toolTitle(toolFor(tab)) : tab.kind === 'subtask' ? t('workspace.taskAgentSpace.sub_agent') + ' ' + (children.value.findIndex(child => child.child_session_id === tab.childId) + 1) : t('workspace.taskAgentSpace.' + tab.kind)
-const tabIcon = tab => ({ files: FolderOpen, file: DocDetail, tool: Tool, tools: Tool, subtask: Robot, subtasks: Robot, plan: ListOne, agent: Robot, workspace_home: Plus }[tab.kind])
+const tabTitle = tab => tab.kind === 'file' ? fileFor(tab).name : tab.kind === 'tool' ? toolTitle(toolFor(tab)) : tab.kind === 'subtask' ? t('workspace.taskAgentSpace.sub_agent') + ' ' + (children.value.findIndex(child => child.child_session_id === tab.childId) + 1) : tab.kind === 'insight' ? t('workspace.taskAgentSpace.task_insight') : t('workspace.taskAgentSpace.' + tab.kind)
+const tabIcon = tab => ({ files: FolderOpen, file: DocDetail, tool: Tool, tools: Tool, subtask: Robot, subtasks: Robot, plan: ListOne, agent: Robot, insight: RadarThree, workspace_home: Plus }[tab.kind])
 let generation = 0
 let filesRequest = 0
 let alive = true
@@ -318,6 +319,7 @@ defineExpose({ showPreview, openTool, openSubtask, launch })
       </div>
       <div v-else-if="current.kind === 'tools'" class="workspace-page"><h2>{{ t('workspace.taskAgentSpace.tools') }}</h2><p class="page-description">{{ t('workspace.taskAgentSpace.tools_description') }}</p><button v-for="entry in tools" :key="entry.id" type="button" class="workspace-row" @click="openTool(entry)"><Tool /><span><strong>{{ toolTitle(entry) }}<em v-if="entry.is_child_session" class="child-session-badge">{{ t('workspace.taskAgentSpace.mcp_child_session_badge') }}</em></strong><small>{{ toolDisplaySummary(entry) || t('workspace.taskAgentSpace.' + toolStatusKey(entry)) }}</small></span><span>↗</span></button><a-empty v-if="!tools.length" :description="t('workspace.taskAgentSpace.no_tools')" /></div>
       <div v-else-if="current.kind === 'subtasks'" class="workspace-page"><h2>{{ t('workspace.taskAgentSpace.subtasks') }}</h2><p class="page-description">{{ t('workspace.taskAgentSpace.subtasks_description') }}</p><button v-for="(entry, index) in children" :key="entry.child_session_id" type="button" class="workspace-row" @click="openSubtask(entry)"><Robot /><span><strong>{{ t('workspace.taskAgentSpace.sub_agent') }} {{ index + 1 }}</strong><small>{{ t('workspace.taskAgentSpace.child_' + entry.status) }}</small></span><span>↗</span></button><a-empty v-if="!children.length" :description="t('workspace.taskAgentSpace.no_subtasks')" /></div>
+      <div v-else-if="current.kind === 'insight'" class="workspace-insight"><TaskAgentInspector v-if="detail && task" :detail="detail" :task="task" embedded @refresh="$emit('refresh')" /></div>
       <div v-else-if="current.kind === 'agent'" class="workspace-page">
         <h2>{{ profile?.name || t('workspace.taskAgentSpace.general_agent') }}</h2>
         <p class="page-description">{{ t('workspace.taskAgentSpace.snapshot_description') }}</p>
@@ -353,7 +355,7 @@ defineExpose({ showPreview, openTool, openSubtask, launch })
         </div>
         <p class="profile-instructions">{{ profile?.instructions || t('workspace.taskAgentSpace.general_description') }}</p>
       </div>
-      <div v-else class="workspace-page workspace-home"><p class="page-description">{{ t('workspace.taskAgentSpace.workspace') }}</p><h2>{{ t('workspace.taskAgentSpace.choose_workspace_content') }}</h2><p class="page-description">{{ t('workspace.taskAgentSpace.workspace_hint') }}</p><div class="workspace-launchers"><button v-for="kind in ['files', 'plan', 'subtasks', 'tools', 'agent']" :key="kind" type="button" class="workspace-launcher" @click="launch(kind)"><component :is="tabIcon({ kind })" size="21" /><span><strong>{{ t('workspace.taskAgentSpace.' + kind) }}</strong><small>{{ t('workspace.taskAgentSpace.workspace_' + kind + '_hint') }}</small></span><span>↗</span></button></div></div>
+      <div v-else class="workspace-page workspace-home"><p class="page-description">{{ t('workspace.taskAgentSpace.workspace') }}</p><h2>{{ t('workspace.taskAgentSpace.choose_workspace_content') }}</h2><p class="page-description">{{ t('workspace.taskAgentSpace.workspace_hint') }}</p><div class="workspace-launchers"><button v-for="kind in ['files', 'plan', 'subtasks', 'tools', 'agent', 'insight']" :key="kind" type="button" class="workspace-launcher" @click="launch(kind)"><component :is="tabIcon({ kind })" size="21" /><span><strong>{{ t('workspace.taskAgentSpace.' + kind) }}</strong><small>{{ t('workspace.taskAgentSpace.workspace_' + kind + '_hint') }}</small></span><span>↗</span></button></div></div>
     </section>
   </aside>
 </template>
@@ -391,6 +393,7 @@ pre { padding: 14px; border: 1px solid var(--workspace-line); border-radius: 6px
 .panel-spinner { display: block; margin: 36px auto; }.review-note { padding: 10px 0; font-size: 13px; color: var(--site-secondary-text-color); }.error-code { color: var(--error-color, #cf4545); }
 .plan-list { list-style: none; padding: 0; }.plan-list li { display: flex; align-items: baseline; gap: 12px; padding: 14px 0; font-size: 14px; border-bottom: 1px solid var(--workspace-line); }.plan-list li > svg { flex-shrink: 0; }.plan-list .completed { color: var(--site-secondary-text-color); }.plan-list .in_progress { font-weight: 500; }
 .profile-instructions { white-space: pre-wrap; line-height: 1.75; }
+.workspace-insight { height: 100%; min-height: 0; }
 .snapshot-section { margin: 16px 0; }
 .snapshot-item-row { cursor: default; }
 .snapshot-skill-link { font-size: 12px; color: var(--color-primary); white-space: nowrap; }
