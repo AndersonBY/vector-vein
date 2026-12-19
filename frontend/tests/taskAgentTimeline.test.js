@@ -52,6 +52,26 @@ test('compact activities preserve replies, turn boundaries, failures and stable 
   assert.equal(taskActivityRows([...entries, { id: 'e', kind: 'tool', turn_id: 'two' }])[1].id, rows[1].id)
 })
 
+test('completed reasoning joins the tool activity while the live reasoning remains a standalone row', async () => {
+  const { taskActivityRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskActivityRows([
+    { id: 'old-thought', kind: 'reasoning', turn_id: 'one', text: 'finished thought', final: true },
+    { id: 'tool', kind: 'tool', turn_id: 'one', status: 'success' },
+    { id: 'live-thought', kind: 'reasoning', turn_id: 'one', text: 'current thought', isStreaming: true, final: false },
+  ])
+  assert.deepEqual(rows.map(row => row.kind), ['activity', 'reasoning'])
+  assert.deepEqual(rows[0].entries.map(entry => entry.id), ['old-thought', 'tool'])
+})
+
+test('live snapshots never mutate a completed reasoning item in the same turn', async () => {
+  const { mergeTaskTimeline } = await import('../src/utils/taskAgentTimeline.js')
+  const timeline = [{ id: 'old', kind: 'reasoning', turn_id: 'turn', text: 'old thought', final: true, created_at: '2026-11-05T01:00:00Z' }]
+  const merged = mergeTaskTimeline([], timeline, { turn_id: 'turn', reasoning: 'new thought', reasoning_complete: false, updated_at: 1762304400 })
+  assert.equal(merged.filter(item => item.kind === 'reasoning').length, 2)
+  assert.equal(merged.find(item => item.id === 'old').text, 'old thought')
+  assert.equal(merged.find(item => item.id === 'live:reasoning:turn').text, 'new thought')
+})
+
 
 test('user messages with equal timestamps keep submission order ahead of their responses', () => {
   const created_at = '2026-11-04T10:00:00Z'
@@ -78,6 +98,29 @@ test('only finished turns collapse; questions, replies and failures stay inspect
   const uncertain = taskConversationRows([item('bad', 'tool', { tool_name: 'bash', status: 'success', command_status: 'unknown' }), item('done', 'assistant', { final: true })])
   assert.equal(uncertain[0].attention, true)
   assert.equal(entries[1].kind, 'assistant')
+})
+
+test('reasoning from an older turn is kept inside a collapsed history row without a final marker', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const item = (id, kind, turn_id, extra = {}) => ({ id, kind, turn_id, created_at: `2026-11-05T01:00:0${turn_id === 'one' ? 1 : 2}Z`, ...extra })
+  const rows = taskConversationRows([
+    item('old-reasoning', 'reasoning', 'one', { text: 'old thought' }),
+    item('old-tool', 'tool', 'one', { status: 'success' }),
+    item('next-user', 'user', 'two', { text: 'continue' }),
+    item('current-reasoning', 'reasoning', 'two', { text: 'live thought', isStreaming: true }),
+  ])
+  assert.deepEqual(rows.map(row => row.kind), ['history', 'user', 'reasoning'])
+  assert.equal(rows[0].entries[0].id, 'old-reasoning')
+})
+
+test('terminal tasks collapse an incomplete tail while an active task keeps it visible', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const entries = [
+    { id: 'reasoning', kind: 'reasoning', turn_id: 'one', text: 'thought', isStreaming: true, created_at: '2026-11-05T01:00:00Z' },
+    { id: 'tool', kind: 'tool', turn_id: 'one', status: 'success', created_at: '2026-11-05T01:00:01Z' },
+  ]
+  assert.equal(taskConversationRows(entries, { taskStatus: 'COMPLETED' })[0].kind, 'history')
+  assert.equal(taskConversationRows(entries, { taskStatus: 'PROCESSING' }).some(row => row.kind === 'reasoning'), true)
 })
 
 test('command presentation separates stdout from the original receipt without inventing success', async () => {

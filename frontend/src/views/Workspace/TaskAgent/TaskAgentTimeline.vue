@@ -15,13 +15,17 @@ const { t, te, locale } = useI18n()
 const expanded = ref(new Set())
 const copied = ref(null)
 const historyExpanded = ref(new Map())
-const rows = computed(() => props.nested ? taskActivityRows(props.entries) : taskConversationRows(props.entries))
+const rows = computed(() => props.nested
+  ? taskActivityRows(props.entries)
+  : taskConversationRows(props.entries, { taskStatus: props.taskStatus }))
 const followsWithActivity = (entry, index) => {
   const next = rows.value[index + 1]
   return entry.kind === 'assistant' && next?.kind === 'activity' && next.turn_id === entry.turn_id
     && entry.cycle === next.entries[0]?.cycle
 }
-const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? (!props.simplified || entry.attention)
+// Historical segments remain collapsed in both timeline modes. The attention
+// marker still surfaces failures without putting old reasoning back in view.
+const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? false
 const toggleHistory = entry => {
   historyExpanded.value.set(entry.id, !historyIsExpanded(entry))
   emit('layout-interaction')
@@ -36,9 +40,10 @@ const toggle = id => {
   emit('layout-interaction')
 }
 const activityText = row => {
-  const errors = row.entries.filter(failed).length
-  const active = row.entries.filter(running).length
-  return t('workspace.taskAgentSpace.' + (errors ? 'activity_errors' : active ? 'activity_running' : 'activity_done'), { count: row.entries.length, errors, active })
+  const operations = row.entries.filter(item => item.kind === 'tool')
+  const errors = operations.filter(failed).length
+  const active = operations.filter(running).length
+  return t('workspace.taskAgentSpace.' + (errors ? 'activity_errors' : active ? 'activity_running' : 'activity_done'), { count: operations.length, errors, active })
 }
 const copy = async entry => {
   try { await navigator.clipboard.writeText(entry.text || ''); copied.value = entry.id } catch { copied.value = null }
@@ -71,10 +76,13 @@ const copy = async entry => {
           <time v-else>{{ formatTaskTime(entry.created_at, locale) }}</time><Down :class="{ rotated: expanded.has(entry.id) }" />
         </button>
         <div v-if="expanded.has(entry.id)" class="activity-items">
-          <button v-for="tool in entry.entries" :key="tool.id" type="button" class="tool-row" @click="emit('result', tool)">
-            <Caution v-if="failed(tool)" class="attention" /><LoadingFour v-else-if="running(tool)" spin /><CheckOne v-else />
-            <strong>{{ title(tool) }}</strong><span class="tool-summary">{{ toolDisplaySummary(tool) }}</span><span v-if="['error', 'cancelled'].includes(tool.status) || ['FAILED', 'CANCELLED'].includes(tool.mcp_run?.status)" class="attention">{{ t('workspace.taskAgentSpace.' + toolStatusKey(tool)) }}</span><span v-else-if="isMcpUnknown(tool)" class="attention">{{ t('workspace.taskAgentSpace.mcp_outcome_unknown') }}</span><span v-else-if="commandStatus(tool) === 'unknown'" class="attention">{{ t('workspace.taskAgentSpace.command_unknown') }}</span><span class="open-detail">↗</span>
-          </button>
+          <template v-for="item in entry.entries" :key="item.id">
+            <TaskAgentReasoning v-if="item.kind === 'reasoning'" :entry="item" @layout-interaction="emit('layout-interaction', $event)" />
+            <button v-else type="button" class="tool-row" @click="emit('result', item)">
+              <Caution v-if="failed(item)" class="attention" /><LoadingFour v-else-if="running(item)" spin /><CheckOne v-else />
+              <strong>{{ title(item) }}</strong><span class="tool-summary">{{ toolDisplaySummary(item) }}</span><span v-if="['error', 'cancelled'].includes(item.status) || ['FAILED', 'CANCELLED'].includes(item.mcp_run?.status)" class="attention">{{ t('workspace.taskAgentSpace.' + toolStatusKey(item)) }}</span><span v-else-if="isMcpUnknown(item)" class="attention">{{ t('workspace.taskAgentSpace.mcp_outcome_unknown') }}</span><span v-else-if="commandStatus(item) === 'unknown'" class="attention">{{ t('workspace.taskAgentSpace.command_unknown') }}</span><span class="open-detail">↗</span>
+            </button>
+          </template>
         </div>
       </template>
       <button v-else-if="entry.kind === 'sub_agent'" type="button" class="subtask-row" @click="emit('subtask', entry)"><Robot /><span>{{ t('workspace.taskAgentSpace.sub_agent') }}</span><LoadingFour v-if="entry.status === 'running'" spin /><span class="subtask-status">{{ t('workspace.taskAgentSpace.child_' + entry.status) }}</span><span class="open-detail">↗</span></button>

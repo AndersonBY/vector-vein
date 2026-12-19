@@ -32,8 +32,13 @@ export function mergeTaskTimeline(messages = [], timeline = [], live = null) {
       }
       result.push({ id: `live:${kind}:${live.turn_id}`, kind, turn_id: live.turn_id, text, created_at: createdAt, final: false, isStreaming })
     }
-    appendPreview('reasoning', live.reasoning, current.find(item => item.kind === 'reasoning'), !live.reasoning_complete)
-    appendPreview('assistant', live.text, current.findLast(item => item.kind === 'assistant'))
+    // A live snapshot belongs to the unfinished item in the current turn.
+    // Completed reasoning and assistant messages are immutable history. Reusing
+    // them here makes an older thought reappear as the current stream.
+    const activeReasoning = current.findLast(item => item.kind === 'reasoning' && !item.final)
+    const activeAssistant = current.findLast(item => item.kind === 'assistant' && !item.final)
+    appendPreview('reasoning', live.reasoning, activeReasoning, !live.reasoning_complete)
+    appendPreview('assistant', live.text, activeAssistant)
   }
   return result.sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || ((a.kind === 'user' ? 0 : 1) - (b.kind === 'user' ? 0 : 1)))
 }
@@ -101,12 +106,29 @@ export const toolStatusKey = entry => entry?.status === 'error' && entry.tool_na
 export function taskActivityRows(entries) {
   const visible = entries.filter(entry => ['user', 'assistant', 'reasoning', 'tool', 'sub_agent', 'question', 'error', 'memory_compact_completed', 'run_cancelled'].includes(entry.kind))
   const rows = []
-  for (const entry of visible) {
-    if (entry.kind !== 'tool') { rows.push(entry); continue }
-    const previous = rows.at(-1)
-    if (previous?.kind === 'activity' && previous.turn_id === entry.turn_id) previous.entries.push(entry)
-    else rows.push({ id: `activity:${entry.id}`, kind: 'activity', turn_id: entry.turn_id, entries: [entry], created_at: entry.created_at })
+  let pending = []
+  const flush = () => {
+    if (!pending.length) return
+    const tools = pending.filter(entry => entry.kind === 'tool')
+    if (tools.length) {
+      const first = tools[0]
+      rows.push({ id: `activity:${first.id}`, kind: 'activity', turn_id: first.turn_id, entries: [...pending], created_at: pending[0].created_at })
+    } else {
+      rows.push(...pending)
+    }
+    pending = []
   }
+  for (const entry of visible) {
+    const groupable = entry.kind === 'tool' || (entry.kind === 'reasoning' && !entry.isStreaming)
+    if (groupable && (!pending.length || pending[0].turn_id === entry.turn_id)) {
+      pending.push(entry)
+      continue
+    }
+    flush()
+    if (groupable) pending.push(entry)
+    else rows.push(entry)
+  }
+  flush()
   return rows
 }
 
@@ -116,14 +138,22 @@ export const toolDisplaySummary = entry => {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').slice(0, 160) : ''
 }
 
-// Only a retained final response closes a segment; a pause or disconnect does not.
-export function taskConversationRows(entries) {
+// A retained final response closes a segment. A later turn or terminal task
+// status also closes stale projections that predate the final marker.
+export function taskConversationRows(entries, options = {}) {
   const rows = []
   const closedTurns = new Set(entries.filter(entry => entry.kind === 'assistant' && entry.final).map(entry => entry.turn_id))
+  const terminalTask = ['COMPLETED', 'FAILED', 'INTERRUPTED', 'CANCELLED'].includes(String(options.taskStatus || '').toUpperCase())
   let steps = []
-  const flush = endTime => {
+  const flush = (endTime, turnClosed = false) => {
+    if (!steps.length) return
     const details = taskActivityRows(steps)
-    if (details.length && closedTurns.has(steps[0].turn_id)) {
+    const turnId = steps[0].turn_id
+    // A durable final response is the strongest signal. Older projections can
+    // miss it, so a later turn or a terminal task status closes the preceding
+    // turn as well. The still-running tail remains expanded and visible.
+    const closed = closedTurns.has(turnId) || turnClosed || terminalTask
+    if (details.length && closed) {
       const attention = steps.some(item => item.kind === 'error' || item.kind === 'run_cancelled'
         || item.status === 'error' || item.status === 'cancelled' || item.mcp_run?.status === 'FAILED' || item.mcp_run?.status === 'CANCELLED'
         || isMcpUnknown(item) || ['unknown', 'running', 'stopping', 'failed', 'timeout'].includes(commandStatus(item))
@@ -147,14 +177,18 @@ export function taskConversationRows(entries) {
     steps = []
   }
   for (const entry of entries) {
-    if (entry.kind === 'user' || entry.kind === 'question' || (steps.length && steps[0].turn_id !== entry.turn_id)) flush()
+    const crossedTurn = steps.length && steps[0].turn_id !== entry.turn_id
+    if (entry.kind === 'user' || entry.kind === 'question' || crossedTurn) flush(entry.created_at, Boolean(crossedTurn))
     if (entry.kind === 'user' || entry.kind === 'question') { rows.push(entry); continue }
     if (entry.kind === 'assistant' && entry.final) {
-      flush(entry.created_at)
+      flush(entry.created_at, true)
       rows.push(entry)
+    } else if (entry.kind === 'error' || entry.kind === 'run_cancelled') {
+      steps.push(entry)
+      flush(entry.created_at, true)
     } else steps.push(entry)
   }
-  flush()
+  flush(undefined, terminalTask)
   return rows
 }
 
