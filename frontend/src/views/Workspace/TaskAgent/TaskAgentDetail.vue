@@ -9,7 +9,7 @@ import TextOutput from '@/components/TextOutput.vue'
 import { Left, Send, PlayOne, HandleSquare, ExpandLeft, More, Down, Robot, Refresh } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
 import { taskStatusClass, formatTaskTime } from '@/utils/taskAgentPresentation'
-import { isParkedMcpWait, mergeTaskTimeline, taskIsActive, taskNeedsPolling, taskFileLink } from '@/utils/taskAgentTimeline'
+import { commandStatus, isParkedMcpWait, mergeTaskTimeline, taskIsActive, taskNeedsPolling, taskFileLink } from '@/utils/taskAgentTimeline'
 import TaskAgentTimeline from './TaskAgentTimeline.vue'
 import TaskAgentInteraction from './TaskAgentInteraction.vue'
 import TaskAgentWorkspace from './TaskAgentWorkspace.vue'
@@ -89,10 +89,55 @@ const active = computed(() => starting.value || taskIsActive(task.value?.status)
 const workflowWaiting = computed(() => task.value?.status === 'WAITING_FOR_WORKFLOW')
 const parkedMcpWaiting = computed(() => isParkedMcpWait(task.value, state.value, detail.value?.mcp_runs))
 const simplifiedMode = ref(true)
-const showThinking = computed(() => !archived.value && active.value && !question.value && !workflowWaiting.value && !parkedMcpWaiting.value && !syncError.value && task.value?.status !== 'PAUSED')
 const entries = computed(() => mergeTaskTimeline(detail.value?.messages, detail.value?.timeline, detail.value?.live).filter(entry => !(
   entry.kind === 'question' && entry.turn_id === state.value.pendingInteraction?.turnId && entry.text === state.value.pendingInteraction?.prompt
 )))
+const isRunningToolEntry = entry => entry?.kind === 'tool' && (
+  ['pending', 'running'].includes(String(entry.status || '').toLowerCase())
+  || ['ADMITTED', 'DISPATCHING'].includes(String(entry.mcp_run?.status || '').toUpperCase())
+  || ['running', 'stopping'].includes(String(commandStatus(entry) || '').toLowerCase())
+)
+const cycleIndex = value => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null
+  const cycle = Number(value)
+  return Number.isFinite(cycle) ? cycle : null
+}
+const currentExecutionEntries = computed(() => {
+  const turnId = task.value?.current_turn_id || detail.value?.live?.turn_id || ''
+  const turnEntries = entries.value.filter(entry => !turnId || entry.turn_id === turnId)
+  const configuredCycle = cycleIndex(task.value?.current_cycle_index)
+  const liveCycle = cycleIndex(detail.value?.live?.cycleIndex ?? detail.value?.live?.cycle_index)
+  const latestCycle = turnEntries.reduce((max, entry) => {
+    const cycle = cycleIndex(entry.cycle)
+    return cycle === null ? max : Math.max(max, cycle)
+  }, Number.NEGATIVE_INFINITY)
+  const cycle = configuredCycle ?? liveCycle ?? latestCycle
+  if (!Number.isFinite(cycle)) return turnEntries
+  return turnEntries.filter(entry => entry.kind !== 'reasoning' || cycleIndex(entry.cycle) === cycle)
+})
+// The indicator is reserved for a genuinely empty LLM wait. A completed
+// reasoning item from an earlier cycle must not be mistaken for that wait,
+// and an active tool call means the agent is working outside the LLM.
+const showThinking = computed(() => {
+  if (archived.value || !active.value || question.value || workflowWaiting.value || parkedMcpWaiting.value || syncError.value || task.value?.status === 'PAUSED') return false
+  const currentEntries = currentExecutionEntries.value
+  const hasReasoning = currentEntries.some(entry => entry.kind === 'reasoning' && typeof entry.text === 'string' && entry.text.trim())
+  // The live snapshot is the source of truth while the durable timeline is
+  // being written. Keep the indicator hidden when that snapshot already has
+  // reasoning, even during the short projection window before its row exists.
+  const live = detail.value?.live
+  const liveReasoning = live?.reasoning
+  const liveCycle = cycleIndex(live?.cycleIndex ?? live?.cycle_index)
+  const currentCycle = cycleIndex(task.value?.current_cycle_index) ?? liveCycle ?? currentEntries.reduce((max, entry) => {
+    const cycle = cycleIndex(entry.cycle)
+    return cycle === null ? max : Math.max(max, cycle)
+  }, null)
+  const liveBelongsToCurrentTurn = !live?.turn_id || !task.value?.current_turn_id || live.turn_id === task.value.current_turn_id
+  const liveBelongsToCurrentCycle = liveCycle === null || currentCycle === null || liveCycle === currentCycle
+  const hasLiveReasoning = liveBelongsToCurrentTurn && liveBelongsToCurrentCycle
+    && typeof liveReasoning === 'string' && Boolean(liveReasoning.trim())
+  return !hasReasoning && !hasLiveReasoning && !currentEntries.some(isRunningToolEntry)
+})
 const question = computed(() => {
   const current = state.value.pendingInteraction
   if (current?.kind !== 'approval') return current

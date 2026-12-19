@@ -12,7 +12,8 @@ from pathlib import Path
 
 from .client import AppServerProcess, TaskAgentError
 from .config import MAX_CYCLE_LIMIT, build_model_snapshot, current_llm_settings
-from .projection import build_timeline
+from .projection import build_timeline, durable_reasoning_events
+from .timing import build_timing
 from .store import BusinessStore, now
 from .permissions import validate_permission_mode
 
@@ -550,7 +551,21 @@ class TaskAgentService:
         if task is None:
             raise KeyError(tid)
         events = self.store.events(tid)
+        ledger_path = self.task_root / "sessions-s1.db"
+        if ledger_path.is_file() and not archived and task["status"] != "PENDING":
+            from .session_storage import open_session_store
+            from vv_agent.kernel._sql import Conflict
+            try:
+                with open_session_store(self.task_root) as session_store:
+                    events.extend(durable_reasoning_events(session_store, tid))
+            except Conflict as error:
+                if str(error) not in {"session or cursor not found", "session not found in tenant"}:
+                    raise
+            events.sort(key=lambda event: (
+                event.get("created_at", ""),
+            ))
         timeline, todos = build_timeline(events)
+        timing = build_timing(events, task)
         workflow_runs = []
         if self.store.workflow_jobs(tid):
             from .workflows import workflow_run_views
@@ -601,7 +616,7 @@ class TaskAgentService:
         start_pending = self._start_pending(tid)
         sync_error = sync_error or (current_task["status"] == "PENDING" and not start_pending)
         return {"archived": archived, "start_pending": start_pending, "start_model_failure": state.get("start_model_failure"), "task": compact_task_view(self.store.get_task(tid)), "messages": self.store.list_messages(tid), "timeline": timeline,
-                "todos": todos, "state": state, "live": live, "sync_error": sync_error or recovery_required, "recovery_required": recovery_required, "workflow_runs": workflow_runs, "mcp_runs": mcp_runs, "model_rejection_only": model_rejection_only, "risk_reviews": risk_reviews,
+                "todos": todos, "timing": timing, "state": state, "live": live, "sync_error": sync_error or recovery_required, "recovery_required": recovery_required, "workflow_runs": workflow_runs, "mcp_runs": mcp_runs, "model_rejection_only": model_rejection_only, "risk_reviews": risk_reviews,
                 "runtime_settings": public_settings(self.store, current_task), "token_usage": usage_summary(events)}
 
     def update_runtime_settings(self, payload):

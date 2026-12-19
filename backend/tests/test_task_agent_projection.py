@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from task_agent.client import TaskAgentError
+from task_agent.client import AppServerProcess, TaskAgentError
 from task_agent.files import list_files, preview_file, workspace_file
 from task_agent.service import TaskAgentService, TaskConflict
 from task_agent.store import BusinessStore, now
@@ -146,6 +146,20 @@ def test_event_page_and_cursor_commit_together_and_deduplicate(tmp_path):
     assert service.store.projection("task")["cursor"] == cursor
 
 
+def test_live_reasoning_resets_at_cycle_boundary():
+    process = AppServerProcess.__new__(AppServerProcess)
+    process._live_lock = threading.Lock()
+    process._live = {}
+    process._failures = {}
+    process._current_params = {}
+    process._observe({"method": "item/reasoning/delta", "params": {"threadId": "task", "turnId": "turn", "cycleIndex": 1, "delta": "first"}})
+    process._observe({"method": "item/completed", "params": {"threadId": "task", "turnId": "turn", "cycleIndex": 1, "type": "reasoning"}})
+    process._observe({"method": "item/reasoning/delta", "params": {"threadId": "task", "turnId": "turn", "cycleIndex": 2, "delta": "second"}})
+    assert process.live_text("task")["cycle_index"] == 2
+    assert process.live_text("task")["reasoning"] == "second"
+    assert process.live_text("task")["reasoning_complete"] is False
+
+
 def test_v1_upgrade_preserves_task_history(tmp_path):
     service = TaskAgentService(tmp_path, process=Process(), data_path=tmp_path)
     seed(service)
@@ -249,6 +263,98 @@ def test_final_response_is_identified_without_duplicating_diagnostic_reply():
     assert [item["text"] for item in timeline] == ["Working", "Done", "Working again"]
     assert [item["final"] for item in timeline] == [False, True, False]
     assert "final" not in events[1]
+
+
+def test_model_projection_keeps_started_and_terminal_status_distinct():
+    from task_agent.projection import build_timeline
+
+    events = [
+        {"id": "model-start", "kind": "model_started", "turn_id": "one", "call_id": "call-1", "attempt": 1,
+         "created_at": "2026-11-05T01:00:01+00:00"},
+        {"id": "model-fail", "kind": "model_failure", "turn_id": "one", "call_id": "call-1", "attempt": 1,
+         "created_at": "2026-11-05T01:00:03+00:00", "error_code": "provider_error"},
+    ]
+    timeline, _ = build_timeline(events)
+    assert len(timeline) == 1
+    assert timeline[0]["kind"] == "model_failure"
+    assert timeline[0]["created_at"] == events[0]["created_at"]
+    assert timeline[0]["started_at"] == events[0]["created_at"]
+    assert timeline[0]["completed_at"] == events[1]["created_at"]
+
+
+def test_tool_and_child_projection_preserve_start_created_at():
+    from task_agent.projection import build_timeline
+
+    events = [
+        {"id": "tool-plan", "kind": "tool_call_planned", "turn_id": "one", "tool_call_id": "tool-1",
+         "tool_name": "bash", "created_at": "2026-11-05T01:00:01+00:00"},
+        {"id": "tool-start", "kind": "tool_call_started", "turn_id": "one", "tool_call_id": "tool-1",
+         "tool_name": "bash", "created_at": "2026-11-05T01:00:02+00:00"},
+        {"id": "tool-end", "kind": "tool_call_completed", "turn_id": "one", "tool_call_id": "tool-1",
+         "tool_name": "bash", "status": "success", "created_at": "2026-11-05T01:00:04+00:00"},
+        {"id": "child-start", "kind": "sub_run_started", "turn_id": "one", "child_session_id": "child-1",
+         "created_at": "2026-11-05T01:00:05+00:00"},
+        {"id": "child-end", "kind": "sub_run_completed", "turn_id": "one", "child_session_id": "child-1",
+         "status": "completed", "created_at": "2026-11-05T01:00:07+00:00"},
+    ]
+    timeline, _ = build_timeline(events)
+    tool = next(item for item in timeline if item["kind"] == "tool")
+    child = next(item for item in timeline if item["kind"] == "sub_agent")
+    assert tool["created_at"] == events[0]["created_at"]
+    assert tool["started_at"] == events[1]["created_at"]
+    assert tool["completed_at"] == events[2]["created_at"]
+    assert child["created_at"] == events[3]["created_at"]
+    assert child["completed_at"] == events[4]["created_at"]
+
+
+def test_durable_reasoning_is_inserted_before_same_cycle_assistant():
+    from task_agent.projection import build_timeline
+
+    timeline, _ = build_timeline([
+        {"id": "assistant", "kind": "assistant", "turn_id": "one", "cycle": 1,
+         "text": "answer", "created_at": "2026-11-05T01:00:02+00:00"},
+        {"id": "s1:reasoning:record:7", "kind": "reasoning", "source": "durable", "turn_id": "one", "cycle": 1,
+         "text": "plan", "final": True, "created_at": "2026-11-05T01:00:02+00:00"},
+    ])
+    assert [item["kind"] for item in timeline] == ["reasoning", "assistant"]
+
+
+def test_timing_projection_keeps_wall_gaps_and_unconfirmed_spans_honest():
+    from task_agent.timing import build_timing
+
+    events = [
+        {"id": "model-start", "kind": "model_started", "turn_id": "one", "call_id": "call-1", "attempt": 1,
+         "cycle": 1, "model": "test-model", "created_at": "2026-11-05T01:00:01Z"},
+        {"id": "model-end", "kind": "model_success", "turn_id": "one", "call_id": "call-1", "attempt": 1,
+         "cycle": 1, "model": "test-model", "created_at": "2026-11-05T01:00:03Z"},
+        {"id": "tool-start", "kind": "tool_call_started", "turn_id": "one", "tool_call_id": "tool-1", "tool_name": "bash",
+         "cycle": 1, "created_at": "2026-11-05T01:00:05Z"},
+    ]
+    timing = build_timing(events, {"created_at": "2026-11-05T01:00:00Z", "updated_at": "2026-11-05T01:00:08Z", "status": "COMPLETED"})
+    assert timing["requests"][0]["call_id"] == "call-1"
+    assert timing["requests"][0]["request_id"] == "one:call-1:1"
+    assert timing["requests"][0]["duration_ms"] == 2000
+    assert timing["tools"][0]["duration_ms"] is None
+    assert any(segment["kind"] == "unattributed" for segment in timing["segments"])
+    assert timing["ttft_samples"] == 0
+
+
+def test_timing_projection_accepts_aggregated_tool_and_child_entries():
+    from task_agent.timing import build_timing
+
+    timing = build_timing([
+        {"id": "tool-row", "kind": "tool", "turn_id": "one", "cycle": 1, "tool_call_id": "tool-1",
+         "tool_name": "bash", "created_at": "2026-11-05T01:00:01Z",
+         "planned_at": "2026-11-05T01:00:01Z", "started_at": "2026-11-05T01:00:02Z",
+         "completed_at": "2026-11-05T01:00:04Z", "status": "success"},
+        {"id": "child-row", "kind": "sub_agent", "turn_id": "one", "cycle": 1, "child_session_id": "child-1",
+         "created_at": "2026-11-05T01:00:05Z", "started_at": "2026-11-05T01:00:05Z",
+         "completed_at": "2026-11-05T01:00:07Z", "status": "completed"},
+    ], {"created_at": "2026-11-05T01:00:00Z", "updated_at": "2026-11-05T01:00:08Z", "status": "COMPLETED"})
+    assert timing["tools"][0]["duration_ms"] == 2000
+    assert any(span["kind"] == "tool" for span in timing["spans"])
+    assert timing["children"][0]["start"] == 1793840405000
+    assert any(span["kind"] == "child" for span in timing["spans"])
 
 
 @pytest.mark.parametrize("ending", ["final", "error", "run_cancelled"])

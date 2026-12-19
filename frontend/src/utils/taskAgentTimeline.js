@@ -18,8 +18,27 @@ export function mergeTaskTimeline(messages = [], timeline = [], live = null) {
   }))]
   if (live && typeof live.turn_id === 'string') {
     const updatedAt = Number(live.updated_at)
-    const createdAt = new Date(Number.isFinite(updatedAt) ? updatedAt * 1000 : Date.now()).toISOString()
+    const updatedAtMs = Number.isFinite(updatedAt) ? (updatedAt > 1e12 ? updatedAt : updatedAt * 1000) : Date.now()
     const current = result.filter(item => item.turn_id === live.turn_id)
+    const latestCurrentAt = current.reduce((latest, item) => {
+      const timestamp = Date.parse(item.created_at)
+      return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest
+    }, Number.NEGATIVE_INFINITY)
+    const createdAt = new Date(Math.max(updatedAtMs, Number.isFinite(latestCurrentAt) ? latestCurrentAt + 1 : updatedAtMs)).toISOString()
+    const cycleValue = live.cycle_index ?? live.cycleIndex ?? live.active_cycle_index ?? live.activeCycleIndex ?? live.cycle
+    const liveCycle = cycleValue === null || cycleValue === undefined || cycleValue === ''
+      ? null
+      : Number.isFinite(Number(cycleValue)) ? Number(cycleValue) : null
+    const knownCycles = current
+      .map(item => item.cycle_index ?? item.cycle)
+      .filter(value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)))
+      .map(Number)
+    const activeCycle = liveCycle ?? (knownCycles.length ? Math.max(...knownCycles) : null)
+    const sameCycle = item => {
+      if (activeCycle === null) return true
+      const value = item.cycle_index ?? item.cycle
+      return value !== null && value !== undefined && value !== '' && Number(value) === activeCycle
+    }
     const appendPreview = (kind, text, existing, isStreaming = true) => {
       if (typeof text !== 'string' || !text) return
       if (existing) {
@@ -30,15 +49,59 @@ export function mergeTaskTimeline(messages = [], timeline = [], live = null) {
         }
         return
       }
-      result.push({ id: `live:${kind}:${live.turn_id}`, kind, turn_id: live.turn_id, text, created_at: createdAt, final: false, isStreaming })
+      result.push({
+        id: `live:${kind}:${live.turn_id}:${activeCycle ?? 'none'}`,
+        kind,
+        turn_id: live.turn_id,
+        cycle: activeCycle,
+        text,
+        created_at: createdAt,
+        final: false,
+        isStreaming,
+      })
     }
     // A live snapshot belongs to the unfinished item in the current turn.
     // Completed reasoning and assistant messages are immutable history. Reusing
     // them here makes an older thought reappear as the current stream.
-    const activeReasoning = current.findLast(item => item.kind === 'reasoning' && !item.final)
-    const activeAssistant = current.findLast(item => item.kind === 'assistant' && !item.final)
-    appendPreview('reasoning', live.reasoning, activeReasoning, !live.reasoning_complete)
-    appendPreview('assistant', live.text, activeAssistant)
+    const activeReasoning = current.findLast(item => item.kind === 'reasoning' && !item.final && sameCycle(item))
+    const activeAssistant = current.findLast(item => item.kind === 'assistant' && !item.final && sameCycle(item))
+    // vv-agent completes the reasoning item before it starts tool dispatch or
+    // the assistant message. That item-level completion does not close the
+    // turn, so it must not turn the current thought into a historical row.
+    // Keep the current reasoning live until the turn has produced a tool call,
+    // assistant text, or a durable final marker.
+    const activeReasoningAt = activeReasoning ? Date.parse(activeReasoning.created_at) : NaN
+    const latestToolAt = current.reduce((latest, item) => {
+      if (item.kind !== 'tool' || !sameCycle(item)) return latest
+      const timestamp = Date.parse(item.created_at)
+      return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest
+    }, Number.NEGATIVE_INFINITY)
+    // A turn can contain several cycles. A tool from an earlier cycle must not
+    // suppress the next cycle's live reasoning, and a new live snapshot must
+    // not append into that earlier reasoning row.
+    const reasoningFollowsTool = activeReasoning
+      && Number.isFinite(activeReasoningAt)
+      && latestToolAt >= activeReasoningAt
+    const liveUpdatedAt = Number(live.updated_at)
+    const liveAt = Number.isFinite(liveUpdatedAt)
+      ? (liveUpdatedAt > 1e12 ? liveUpdatedAt : liveUpdatedAt * 1000)
+      : NaN
+    const newReasoningAfterTool = reasoningFollowsTool
+      && Number.isFinite(liveAt)
+      && liveAt > latestToolAt
+    const currentReasoning = newReasoningAfterTool ? null : activeReasoning
+    const hasCurrentTurnTool = Boolean(reasoningFollowsTool && !newReasoningAfterTool)
+    const hasCurrentTurnFinal = current.some(item => item.kind === 'assistant' && item.final && sameCycle(item))
+    // Item completion can arrive before its tool/assistant event is persisted.
+    // Keep the current cycle visible as live until that durable boundary exists.
+    const reasoningIsCurrent = !live.reasoning_complete
+      || (!live.text && !hasCurrentTurnTool && !hasCurrentTurnFinal)
+    appendPreview('reasoning', live.reasoning, currentReasoning, reasoningIsCurrent)
+    appendPreview('assistant', live.text, activeAssistant, live.reasoning_active === false)
+    const liveEntries = result.filter(item => item.id.startsWith(`live:`) && item.turn_id === live.turn_id)
+    for (const item of liveEntries) {
+      if (activeCycle !== null) item.cycle = activeCycle
+    }
   }
   return result.sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) || ((a.kind === 'user' ? 0 : 1) - (b.kind === 'user' ? 0 : 1)))
 }
@@ -153,7 +216,26 @@ export function taskConversationRows(entries, options = {}) {
     // miss it, so a later turn or a terminal task status closes the preceding
     // turn as well. The still-running tail remains expanded and visible.
     const closed = closedTurns.has(turnId) || turnClosed || terminalTask
-    if (details.length && closed) {
+    // Reasoning is part of the turn's intermediate steps. If a polling race
+    // leaves a completed reasoning item without a final assistant marker, do
+    // not render it as a standalone message in the conversation column.
+    const reasoningOnly = details.length > 0
+      && details.every(item => item.kind === 'reasoning' && !item.isStreaming)
+    const standaloneHistoricalReasoning = details.filter(item => item.kind === 'reasoning' && !item.isStreaming)
+    const hasActivity = details.some(item => item.kind === 'activity')
+    if (standaloneHistoricalReasoning.length && !hasActivity && !reasoningOnly) {
+      const historyEntries = steps.filter(item => item.kind === 'reasoning' && !item.isStreaming)
+      const historyDuration = Date.parse(endTime || historyEntries.at(-1)?.created_at) - Date.parse(historyEntries[0]?.created_at)
+      rows.push({ id: `history:${historyEntries[0].id}`, kind: 'history', entries: historyEntries,
+        attention: false, cycles: new Set(historyEntries.map(item => item.cycle).filter(Number.isFinite)).size,
+        duration: Number.isFinite(historyDuration) ? Math.max(0, Math.floor(historyDuration / 1000)) : 0 })
+      for (const detail of details) {
+        if (!standaloneHistoricalReasoning.includes(detail)) rows.push(detail)
+      }
+      steps = []
+      return
+    }
+    if (details.length && (closed || reasoningOnly)) {
       const attention = steps.some(item => item.kind === 'error' || item.kind === 'run_cancelled'
         || item.status === 'error' || item.status === 'cancelled' || item.mcp_run?.status === 'FAILED' || item.mcp_run?.status === 'CANCELLED'
         || isMcpUnknown(item) || ['unknown', 'running', 'stopping', 'failed', 'timeout'].includes(commandStatus(item))
@@ -189,6 +271,52 @@ export function taskConversationRows(entries, options = {}) {
     } else steps.push(entry)
   }
   flush(undefined, terminalTask)
+  return rows
+}
+
+// Full mode keeps the durable cycle boundary visible. Compact mode intentionally
+// folds completed reasoning into an intermediate-steps row, while the full view
+// must let a reviewer inspect the reasoning that produced every tool call.
+export function taskFullTimelineRows(entries = []) {
+  const rows = []
+  let current = null
+  const occurrences = new Map()
+  const flush = () => {
+    if (!current || !current.entries.length) return
+    rows.push(current)
+    current = null
+  }
+  for (const entry of entries) {
+    if (!entry || ['model_success'].includes(entry.kind)) continue
+    if (entry.kind === 'user' || entry.kind === 'question') {
+      flush()
+      rows.push(entry)
+      continue
+    }
+    const cycleValue = entry.cycle_index ?? entry.cycle
+    const cycle = cycleValue === null || cycleValue === undefined || cycleValue === ''
+      ? null
+      : Number.isFinite(Number(cycleValue)) ? Number(cycleValue) : null
+    const turn = entry.turn_id || 'turn:unknown'
+    const groupKey = `${turn}::${cycle === null ? 'none' : cycle}`
+    if (!current || current.groupKey !== groupKey) {
+      flush()
+      const occurrence = occurrences.get(groupKey) || 0
+      occurrences.set(groupKey, occurrence + 1)
+      const key = `${groupKey}::${occurrence}`
+      current = {
+        id: `cycle-detail:${key}`,
+        key,
+        groupKey,
+        kind: 'cycle',
+        turn_id: entry.turn_id,
+        cycle,
+        entries: [],
+      }
+    }
+    current.entries.push(entry)
+  }
+  flush()
   return rows
 }
 

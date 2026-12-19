@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { interactionAnswer, interactionTarget, mergeTaskTimeline, taskNeedsPolling } from '../src/utils/taskAgentTimeline.js'
+import { interactionAnswer, interactionTarget, mergeTaskTimeline, taskFullTimelineRows, taskNeedsPolling } from '../src/utils/taskAgentTimeline.js'
 
 test('question responses preserve the displayed identity and distinguish free text from selections', () => {
   const question = { kind: 'user', sessionId: 'root', turnId: 'turn', generation: 3, interactionId: 'q1', operationId: 'op', attempt: 1, requestDigest: 'digest', answerSpec: { kind: 'single', options: ['Markdown', 'Text'], allowCustomOptions: false } }
@@ -24,6 +24,39 @@ test('waiting, paused and disconnected tasks stay refreshable', () => {
   for (const status of ['PROCESSING', 'WAITING_FOR_USER', 'WAITING_FOR_APPROVAL', 'PAUSED']) assert.equal(taskNeedsPolling(status), true)
   assert.equal(taskNeedsPolling('COMPLETED'), false)
   assert.equal(taskNeedsPolling('COMPLETED', true), true)
+})
+
+test('full timeline keeps each cycle reasoning with the cycle that produced its tools', () => {
+  const entries = [
+    { id: 'u', kind: 'user', turn_id: 'turn', text: 'Goal', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'r1', kind: 'reasoning', turn_id: 'turn', cycle: 1, text: 'Plan one', created_at: '2026-11-05T01:00:01Z' },
+    { id: 't1', kind: 'tool', turn_id: 'turn', cycle: 1, tool_name: 'read_file', created_at: '2026-11-05T01:00:02Z' },
+    { id: 'r2', kind: 'reasoning', turn_id: 'turn', cycle: 2, text: 'Plan two', created_at: '2026-11-05T01:00:03Z' },
+    { id: 'a2', kind: 'assistant', turn_id: 'turn', cycle: 2, text: 'Done', final: true, created_at: '2026-11-05T01:00:04Z' },
+  ]
+  const rows = taskFullTimelineRows(entries)
+  assert.deepEqual(rows.map(row => row.kind), ['user', 'cycle', 'cycle'])
+  assert.deepEqual(rows[1].entries.map(entry => entry.id), ['r1', 't1'])
+  assert.deepEqual(rows[2].entries.map(entry => entry.id), ['r2', 'a2'])
+})
+
+test('full timeline preserves an absent cycle index instead of inventing cycle zero', () => {
+  const rows = taskFullTimelineRows([
+    { id: 'r', kind: 'reasoning', turn_id: 'turn', text: 'legacy thought', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'a', kind: 'assistant', turn_id: 'turn', text: 'legacy reply', final: true, created_at: '2026-11-05T01:00:01Z' },
+  ])
+  assert.equal(rows[0].kind, 'cycle')
+  assert.equal(rows[0].cycle, null)
+  assert.equal(rows[0].id, 'cycle-detail:turn::none::0')
+})
+
+test('full timeline cycle keys remain unique when a cycle key reappears', () => {
+  const rows = taskFullTimelineRows([
+    { id: 'r1', kind: 'reasoning', turn_id: 'turn', cycle: 1, text: 'one', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'r2', kind: 'reasoning', turn_id: 'turn', cycle: 2, text: 'two', created_at: '2026-11-05T01:00:01Z' },
+    { id: 'r3', kind: 'reasoning', turn_id: 'turn', cycle: 1, text: 'one again', created_at: '2026-11-05T01:00:02Z' },
+  ])
+  assert.equal(new Set(rows.filter(row => row.kind === 'cycle').map(row => row.id)).size, 3)
 })
 
 
@@ -69,7 +102,33 @@ test('live snapshots never mutate a completed reasoning item in the same turn', 
   const merged = mergeTaskTimeline([], timeline, { turn_id: 'turn', reasoning: 'new thought', reasoning_complete: false, updated_at: 1762304400 })
   assert.equal(merged.filter(item => item.kind === 'reasoning').length, 2)
   assert.equal(merged.find(item => item.id === 'old').text, 'old thought')
-  assert.equal(merged.find(item => item.id === 'live:reasoning:turn').text, 'new thought')
+  assert.equal(merged.find(item => item.id === 'live:reasoning:turn:none').text, 'new thought')
+})
+
+test('live reasoning switches cycle without mutating the previous cycle', async () => {
+  const { mergeTaskTimeline } = await import('../src/utils/taskAgentTimeline.js')
+  const timeline = [
+    { id: 'old', kind: 'reasoning', turn_id: 'turn', cycle: 1, text: 'cycle one', final: true, created_at: '2026-11-05T01:00:00Z' },
+    { id: 'tool-one', kind: 'tool', turn_id: 'turn', cycle: 1, created_at: '2026-11-05T01:00:01Z' },
+  ]
+  const merged = mergeTaskTimeline([], timeline, {
+    turn_id: 'turn', cycle_index: 2, reasoning: 'cycle two', reasoning_complete: false, reasoning_active: true, updated_at: 1762304402,
+  })
+  assert.equal(merged.find(item => item.id === 'old').text, 'cycle one')
+  assert.equal(merged.find(item => item.id === 'live:reasoning:turn:2').text, 'cycle two')
+  assert.equal(merged.find(item => item.id === 'live:reasoning:turn:2').cycle, 2)
+})
+
+test('reasoning item completion does not make the current turn historical', async () => {
+  const { mergeTaskTimeline } = await import('../src/utils/taskAgentTimeline.js')
+  const merged = mergeTaskTimeline([], [], {
+    turn_id: 'turn',
+    reasoning: 'still planning',
+    reasoning_complete: true,
+    text: '',
+    updated_at: 1762304400,
+  })
+  assert.equal(merged.find(item => item.kind === 'reasoning')?.isStreaming, true)
 })
 
 
@@ -111,6 +170,25 @@ test('reasoning from an older turn is kept inside a collapsed history row withou
   ])
   assert.deepEqual(rows.map(row => row.kind), ['history', 'user', 'reasoning'])
   assert.equal(rows[0].entries[0].id, 'old-reasoning')
+})
+
+test('a non-streaming reasoning-only tail stays inside intermediate steps', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskConversationRows([
+    { id: 'thought', kind: 'reasoning', turn_id: 'one', text: 'completed thought', isStreaming: false, created_at: '2026-11-05T01:00:00Z' },
+  ], { taskStatus: 'PROCESSING' })
+  assert.deepEqual(rows.map(row => row.kind), ['history'])
+  assert.equal(rows[0].entries[0].id, 'thought')
+})
+
+test('non-streaming reasoning never renders as a standalone compact row', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskConversationRows([
+    { id: 'thought', kind: 'reasoning', turn_id: 'one', text: 'completed thought', isStreaming: false, created_at: '2026-11-05T01:00:00Z' },
+    { id: 'child', kind: 'sub_agent', turn_id: 'one', status: 'completed', created_at: '2026-11-05T01:00:01Z' },
+  ], { taskStatus: 'PROCESSING' })
+  assert.equal(rows.some(row => row.kind === 'reasoning'), false)
+  assert.equal(rows.find(row => row.kind === 'history')?.entries[0].id, 'thought')
 })
 
 test('terminal tasks collapse an incomplete tail while an active task keeps it visible', async () => {

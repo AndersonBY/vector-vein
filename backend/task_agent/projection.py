@@ -16,8 +16,12 @@ def project_event(event: dict) -> dict | None:
         "created_at": event_time(event["created_at"]), "cycle": event.get("cycle_index"),
     }
     if kind == "diagnostic" and event.get("code") == "cycle_llm_response":
-        text = event.get("details", {}).get("assistant_message", "")
-        return {**common, "kind": "assistant", "text": text} if text else None
+        details = event.get("details", {})
+        text = details.get("assistant_message", "")
+        reasoning = details.get("reasoning_content")
+        if not text and not reasoning:
+            return None
+        return {**common, "kind": "assistant", "text": text, "reasoning_content": reasoning}
     if kind in {"reasoning_delta", "assistant_delta"}:
         delta = event.get("delta", "")
         if not isinstance(delta, str) or not delta:
@@ -35,12 +39,13 @@ def project_event(event: dict) -> dict | None:
         return {**common, **{key: event.get(key) for key in (
             "parent_tool_call_id", "child_session_id", "status", "final_output", "error",
         )}}
-    if kind in {"model_call_failed", "model_call_completed"}:
+    if kind in {"model_call_started", "model_call_failed", "model_call_completed"}:
         from .usage import clean_usage
-        return {**common, "kind": "model_failure" if kind == "model_call_failed" else "model_success",
+        return {**common, "kind": "model_started" if kind == "model_call_started" else ("model_failure" if kind == "model_call_failed" else "model_success"),
                 "call_id": event["call_id"], "operation_id": event["operation_id"], "attempt": event.get("attempt", 1),
                 "operation": event.get("operation"), "usage": clean_usage(event.get("usage")),
-                "error_code": event.get("error_code"), "outcome": event.get("outcome")}
+                "error_code": event.get("error_code"), "outcome": event.get("outcome"),
+                "model": event.get("model"), "backend": event.get("backend")}
     if kind == "run_completed":
         return {**common, "kind": "final", "text": event.get("final_output"), "status": event.get("status")}
     if kind == "run_failed":
@@ -71,6 +76,7 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
     children = {}
     last_assistant = {}
     last_reasoning = {}
+    models = {}
     for event in events:
         kind = event["kind"]
         turn = event["turn_id"]
@@ -80,6 +86,13 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                 children[key] = {**event, "kind": "sub_agent"}
                 timeline.append(children[key])
             children[key].update({k: v for k, v in event.items() if k not in {"id", "created_at", "kind"}})
+            if kind == "sub_run_started":
+                children[key]["started_at"] = event.get("created_at")
+            elif kind == "sub_run_completed":
+                children[key]["completed_at"] = event.get("created_at")
+                children[key]["duration_ms"] = children[key].get("duration_ms") or _duration_ms(
+                    children[key].get("started_at"), children[key].get("completed_at"),
+                )
         elif kind.startswith("tool_call_"):
             key = (turn, event["tool_call_id"])
             if key not in tools:
@@ -87,6 +100,14 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                 timeline.append(tools[key])
             tool = tools[key]
             tool.update({k: v for k, v in event.items() if k not in {"id", "created_at", "kind"}})
+            if kind == "tool_call_planned":
+                tool.setdefault("planned_at", event.get("created_at"))
+            elif kind == "tool_call_started":
+                tool["started_at"] = event.get("created_at")
+            elif kind == "tool_call_completed":
+                tool["completed_at"] = event.get("created_at")
+                if tool.get("duration_ms") is None:
+                    tool["duration_ms"] = _duration_ms(tool.get("started_at"), tool.get("completed_at"))
             if kind == "tool_call_started":
                 tool["status"] = "running"
             if kind == "tool_call_completed" and event.get("status") == "success" and event["tool_name"] == "todo_write":
@@ -95,11 +116,25 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
             key = (turn, event.get("cycle"))
             previous = last_reasoning.get(key)
             if previous is None:
-                previous = {**event, "kind": "reasoning", "text": event.get("text", ""), "final": False}
-                timeline.append(previous)
+                previous = {**event, "kind": "reasoning", "text": event.get("text", ""), "final": bool(event.get("final"))}
+                if event.get("source") == "durable":
+                    assistant_index = next((index for index, item in enumerate(timeline)
+                                            if item.get("kind") == "assistant" and item.get("turn_id") == turn
+                                            and item.get("cycle") == event.get("cycle")), None)
+                    if assistant_index is None:
+                        timeline.append(previous)
+                    else:
+                        timeline.insert(assistant_index, previous)
+                else:
+                    timeline.append(previous)
                 last_reasoning[key] = previous
             else:
-                previous["text"] = previous.get("text", "") + event.get("text", "")
+                if event.get("source") == "durable":
+                    previous["text"] = event.get("text", "")
+                    previous["source"] = "durable"
+                elif previous.get("source") != "durable" and event.get("text") and event.get("text") != previous.get("text"):
+                    previous["text"] = previous.get("text", "") + event.get("text", "")
+                previous["final"] = previous.get("final", False) or bool(event.get("final"))
         elif kind == "assistant_delta":
             previous = last_assistant.get(turn)
             if previous is None:
@@ -110,6 +145,13 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                 previous["text"] = previous.get("text", "") + event.get("text", "")
         elif kind in {"assistant", "final"}:
             text = event.get("text")
+            reasoning_content = event.get("reasoning_content")
+            if isinstance(reasoning_content, str) and reasoning_content:
+                reasoning_key = (turn, event.get("cycle"))
+                if reasoning_key not in last_reasoning:
+                    reasoning = {**event, "kind": "reasoning", "text": reasoning_content, "final": True}
+                    timeline.append(reasoning)
+                    last_reasoning[reasoning_key] = reasoning
             if text is None or text == "":
                 continue
             if kind == "final" and last_assistant.get(turn, {}).get("text") == text:
@@ -128,7 +170,21 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
                     if key[0] == turn:
                         reasoning["final"] = True
                         break
-        elif kind not in {"model_failure", "model_success"}:
+        elif kind in {"model_started", "model_failure", "model_success"}:
+            key = (turn, event.get("call_id"), event.get("attempt", 1))
+            model = models.get(key)
+            if model is None:
+                model = {**event, "kind": kind}
+                models[key] = model
+                timeline.append(model)
+            model.update({k: v for k, v in event.items() if k not in {"id", "created_at", "kind"}})
+            if kind == "model_started":
+                model["started_at"] = event.get("created_at")
+            else:
+                model["kind"] = kind
+                model["completed_at"] = event.get("created_at")
+                model["duration_ms"] = model.get("duration_ms") or _duration_ms(model.get("started_at"), model.get("completed_at"))
+        elif kind not in {"model_failure", "model_success", "model_started"}:
             timeline.append(event)
     command_states = {}
     command_tools = []
@@ -157,3 +213,53 @@ def build_timeline(events: list[dict]) -> tuple[list[dict], list[dict]]:
             tool["command_status"] = "unknown"
             tool["command_status_reason"] = "turn_ended_without_terminal_observation"
     return timeline, todos
+
+
+def _duration_ms(start, end) -> int | None:
+    if not isinstance(start, str) or not isinstance(end, str):
+        return None
+    try:
+        value = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds() * 1000
+    except ValueError:
+        return None
+    return max(0, round(value))
+
+
+def durable_reasoning_events(session_store, session_id: str) -> list[dict]:
+    """Read completed per-cycle reasoning from vv-agent's signed S1 records."""
+    from vv_agent.session.projection import hydrate_record_payload, hydration_for_session_store
+
+    _, records, _ = session_store.read_state(session_id)
+    hydration = hydration_for_session_store(session_store, session_id)
+    plans = {}
+    result = []
+    for stored in records:
+        record = stored.record
+        payload = hydrate_record_payload(stored, hydration)
+        key = (record.operation_id, record.attempt)
+        if record.kind == "op_planned" and record.operation_id is not None:
+            plans[key] = payload
+            continue
+        if record.kind != "op_completed" or record.operation_id is None:
+            continue
+        plan = plans.get(key)
+        if not isinstance(plan, dict) or plan.get("op_kind") != "model" or plan.get("purpose") != "primary":
+            continue
+        response = payload.get("result")
+        reasoning = response.get("reasoning_content") if isinstance(response, dict) else None
+        if not isinstance(reasoning, str) or not reasoning:
+            continue
+        request = plan.get("request") if isinstance(plan.get("request"), dict) else {}
+        metadata = request.get("metadata") if isinstance(request.get("metadata"), dict) else {}
+        session_metadata = metadata.get("vv_session") if isinstance(metadata.get("vv_session"), dict) else {}
+        result.append({
+            "id": f"s1:reasoning:{record.record_id}:{stored.seq}",
+            "turn_id": record.turn_id,
+            "kind": "reasoning",
+            "text": reasoning,
+            "final": True,
+            "cycle": session_metadata.get("cycle_index"),
+            "created_at": event_time(stored.created_ms / 1000),
+            "source": "durable",
+        })
+    return result

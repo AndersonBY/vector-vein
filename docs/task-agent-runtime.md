@@ -1,6 +1,6 @@
 # Task Agent runtime
 
-The desktop Task Agent uses vv-agent 1.3.0, Contract 45.0.0 and App Server v5 with Python 3.12, vv-llm 0.10.13 and MCP 2.3.0. The client negotiates the 1.3 reasoning capability and consumes the official reasoning item notifications for live previews. Durable task history still comes from the event ledger. The SQLite execution ledger uses S1 (user_version 4). The desktop enables W3 reads, writes and worker support for local execution, including native child sessions. It runs one local worker over stdio. The worker resumes scanning after its last drive claim so a waiting parent cannot repeatedly take the only slot ahead of its children.
+The desktop Task Agent uses vv-agent 1.3.0, Contract 45.0.0 and App Server v5 with Python 3.14, vv-llm 0.10.13 and MCP 2.3.0. The client negotiates the 1.3 reasoning capability and consumes the official reasoning item notifications for live previews. Durable task history still comes from the event ledger. The SQLite execution ledger uses S1 (user_version 4). The desktop enables W3 reads, writes and worker support for local execution, including native child sessions. It runs one local worker over stdio. The worker resumes scanning after its last drive claim so a waiting parent cannot repeatedly take the only slot ahead of its children.
 
 ## Process and storage
 

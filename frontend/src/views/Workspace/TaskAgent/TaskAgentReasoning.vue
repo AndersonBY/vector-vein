@@ -20,7 +20,7 @@ const preview = computed(() => props.entry.isStreaming
   : String(props.entry.text || '').trim().split('\n')[0])
 const label = computed(() => t(props.entry.isStreaming
   ? 'workspace.taskAgentSpace.thinking'
-  : 'workspace.taskAgentSpace.ai_reasoning_history'))
+  : 'workspace.taskAgentSpace.ai_reasoning_timeline'))
 
 const updateLayout = () => {
   if (frame) cancelAnimationFrame(frame)

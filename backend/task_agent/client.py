@@ -57,15 +57,30 @@ class AppServerProcess:
             value = self._live.get(thread_id)
             return dict(value) if value else None
 
-    def _append_live(self, thread_id: str, turn_id: str, field: str, delta: str, *, updated_at=None) -> None:
+    def _append_live(self, thread_id: str, turn_id: str, field: str, delta: str, *, updated_at=None, params=None) -> None:
         if not isinstance(thread_id, str) or not thread_id or not isinstance(turn_id, str) or not turn_id or not isinstance(delta, str) or not delta:
             return
         previous = self._live.get(thread_id, {})
-        if previous.get("turn_id") != turn_id:
-            previous = {"turn_id": turn_id, "text": "", "reasoning": "", "reasoning_complete": False}
+        cycle_index = self._cycle_index(params)
+        if previous.get("turn_id") != turn_id or (cycle_index is not None and previous.get("cycle_index") != cycle_index):
+            previous = {"turn_id": turn_id, "text": "", "reasoning": "", "reasoning_complete": False,
+                        "reasoning_active": field == "reasoning", "cycle_index": cycle_index}
         previous[field] = (previous.get(field, "") + delta)[-65536:]
+        if field == "reasoning":
+            previous["reasoning_complete"] = False
+            previous["reasoning_active"] = True
         previous["updated_at"] = updated_at if isinstance(updated_at, (int, float)) else time.time()
         self._live[thread_id] = previous
+
+    @staticmethod
+    def _cycle_index(params):
+        if not isinstance(params, dict):
+            return None
+        for value in (params.get("cycleIndex"), params.get("cycle"),
+                      (params.get("payload") or {}).get("cycleIndex") if isinstance(params.get("payload"), dict) else None):
+            if isinstance(value, int) and value >= 0:
+                return value
+        return None
 
     def execution_failed(self, thread_id, turn_id):
         with self._live_lock:
@@ -93,13 +108,32 @@ class AppServerProcess:
                 self._failures.pop(tid, None)
             if message["method"] == "item/agentMessage/delta":
                 turn = params.get("turnId")
-                self._append_live(tid, turn, "text", params.get("delta", ""))
+                self._append_live(tid, turn, "text", params.get("delta", ""), params=params)
+                live = self._live.get(tid)
+                if live and live.get("turn_id") == turn:
+                    live["reasoning_active"] = False
             elif message["method"] == "item/reasoning/delta":
-                self._append_live(tid, params.get("turnId"), "reasoning", params.get("delta", ""))
+                self._append_live(tid, params.get("turnId"), "reasoning", params.get("delta", ""), params=params)
+            elif message["method"] == "item/started" and params.get("type") == "reasoning":
+                turn = params.get("turnId")
+                cycle = self._cycle_index(params)
+                live = self._live.get(tid)
+                if not live or live.get("turn_id") != turn or (cycle is not None and live.get("cycle_index") != cycle):
+                    self._live[tid] = {"turn_id": turn, "text": "", "reasoning": "", "reasoning_complete": False,
+                                      "reasoning_active": True, "cycle_index": cycle, "updated_at": time.time()}
+                else:
+                    live["reasoning_complete"] = False
+                    live["reasoning_active"] = True
+            elif message["method"] == "item/started" and params.get("type") in {"toolCall", "modelCall"}:
+                live = self._live.get(tid)
+                if live and live.get("turn_id") == params.get("turnId"):
+                    live["reasoning_active"] = False
+                    live["updated_at"] = time.time()
             elif message["method"] == "item/completed" and params.get("type") == "reasoning":
                 live = self._live.get(tid)
                 if live and live.get("turn_id") == params.get("turnId"):
                     live["reasoning_complete"] = True
+                    live["reasoning_active"] = True
                     live["updated_at"] = time.time()
             elif message["method"] == "turn/completed":
                 self._live.pop(tid, None)

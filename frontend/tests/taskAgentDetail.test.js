@@ -345,6 +345,10 @@ test('detail shows bottom thinking indicator after live output while active, rep
       waitKind: null,
       mcpRuns: [],
       syncError: false,
+      currentCycleIndex: null,
+      liveCycleIndex: null,
+      liveReasoning: '',
+      timeline: [],
     }
     const buildPayload = () => ({
       task: {
@@ -353,15 +357,18 @@ test('detail shows bottom thinking indicator after live output while active, rep
         status: currentState.status,
         current_turn_id: 'task-polish/turn/1',
         model: 'gpt-4.1',
+        current_cycle_index: currentState.currentCycleIndex,
         config_snapshot: {
           agent_profile: { name: 'General', max_cycles: 10, permission_mode: 'auto' },
         },
       },
       messages: [],
-      timeline: [],
+      timeline: currentState.timeline,
       workflow_runs: [],
       mcp_runs: currentState.mcpRuns,
-      live: currentState.liveText ? { text: currentState.liveText } : null,
+      live: currentState.liveText || currentState.liveReasoning || currentState.liveCycleIndex !== null
+        ? { text: currentState.liveText, reasoning: currentState.liveReasoning, cycleIndex: currentState.liveCycleIndex }
+        : null,
       state: {
         waitKind: currentState.waitKind,
         pendingInteraction: currentState.pendingInteraction,
@@ -412,6 +419,30 @@ test('detail shows bottom thinking indicator after live output while active, rep
     assert.equal(findAll(scroller, n => n.props?.class === 'follow-up-area').length, 0, 'composer must not scroll with messages')
     assert.equal(findAll(root, n => n.props?.class === 'follow-up-area').length, 1)
     assert.match(textOf(findAll(root, n => String(n.props?.class || '').includes('task-thinking-indicator'))[0]), /正在思考/)
+
+    // A previous cycle's reasoning must not suppress the indicator for an empty current cycle.
+    currentState.liveText = ''
+    currentState.timeline = [{ id: 'old-reasoning', kind: 'reasoning', turn_id: 'task-polish/turn/1', cycle: 1, text: 'Previous cycle thought', final: true }]
+    currentState.liveCycleIndex = 2
+    await router.push('/tasks'); await flush(); await router.push('/task/task-polish'); await flush(); await flush()
+    assert.equal(findAll(root, n => String(n.props?.class || '').includes('task-thinking-indicator')).length, 1)
+
+    // A running tool in the current cycle means the agent is working outside the LLM.
+    currentState.timeline = [...currentState.timeline, { id: 'current-tool', kind: 'tool', turn_id: 'task-polish/turn/1', cycle: 2, status: 'running' }]
+    await router.push('/tasks'); await flush(); await router.push('/task/task-polish'); await flush(); await flush()
+    assert.equal(findAll(root, n => String(n.props?.class || '').includes('task-thinking-indicator')).length, 0)
+
+    // A null task cycle must not coerce to cycle zero. The live cycle index remains authoritative.
+    currentState.currentCycleIndex = null
+    currentState.timeline = [{ id: 'current-reasoning', kind: 'reasoning', turn_id: 'task-polish/turn/1', cycle: 2, text: 'Current cycle thought', final: true }]
+    currentState.liveCycleIndex = 2
+    await router.push('/tasks'); await flush(); await router.push('/task/task-polish'); await flush(); await flush()
+    assert.equal(findAll(root, n => String(n.props?.class || '').includes('task-thinking-indicator')).length, 0)
+    currentState.timeline = [{ id: 'old-reasoning-again', kind: 'reasoning', turn_id: 'task-polish/turn/1', cycle: 1, text: 'Previous cycle thought', final: true }]
+    currentState.liveReasoning = 'Current live thought'
+    await router.push('/tasks'); await flush(); await router.push('/task/task-polish'); await flush(); await flush()
+    assert.equal(findAll(root, n => String(n.props?.class || '').includes('task-thinking-indicator')).length, 0)
+    currentState.liveReasoning = ''
 
     // Ordinary Pause button is removed; only ONE Stop button in composer toolbar
     assert.equal(findAll(root, n => n.type === 'AButton' && textOf(n).includes('暂停')).length, 0)

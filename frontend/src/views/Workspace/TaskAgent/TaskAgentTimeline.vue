@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TextOutput from '@/components/TextOutput.vue'
 import TaskAgentModelError from './TaskAgentModelError.vue'
-import { commandStatus, isMcpUnknown, taskActivityRows, taskConversationRows, toolDisplaySummary, toolStatusKey } from '@/utils/taskAgentTimeline'
+import { commandStatus, isMcpUnknown, taskActivityRows, taskConversationRows, taskFullTimelineRows, toolDisplaySummary, toolStatusKey } from '@/utils/taskAgentTimeline'
 import { formatTaskTime } from '@/utils/taskAgentPresentation'
 import { taskModelFailure } from '@/utils/taskAgentErrors'
 import { CheckOne, LoadingFour, Caution, Tool, Robot, Down, Copy } from '@/icons'
@@ -15,9 +15,11 @@ const { t, te, locale } = useI18n()
 const expanded = ref(new Set())
 const copied = ref(null)
 const historyExpanded = ref(new Map())
+const collapsedCycles = ref(new Set())
 const rows = computed(() => props.nested
   ? taskActivityRows(props.entries)
   : taskConversationRows(props.entries, { taskStatus: props.taskStatus }))
+const fullRows = computed(() => taskFullTimelineRows(props.entries))
 const followsWithActivity = (entry, index) => {
   const next = rows.value[index + 1]
   return entry.kind === 'assistant' && next?.kind === 'activity' && next.turn_id === entry.turn_id
@@ -28,6 +30,22 @@ const followsWithActivity = (entry, index) => {
 const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? false
 const toggleHistory = entry => {
   historyExpanded.value.set(entry.id, !historyIsExpanded(entry))
+  emit('layout-interaction')
+}
+const cycleStatus = row => {
+  const taskStatuses = new Set(['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'WAITING_FOR_USER', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_WORKFLOW', 'PAUSED', 'INTERRUPTED', 'CANCELLED'])
+  const explicit = row.entries.findLast(item => taskStatuses.has(String(item.status || '').toUpperCase()))
+  if (explicit) return String(explicit.status).toUpperCase()
+  return row.entries.some(item => running(item)) ? 'PROCESSING' : String(props.taskStatus || '').toUpperCase()
+}
+const cycleTitle = row => row.cycle == null
+  ? t('workspace.taskAgentSpace.intermediate_steps')
+  : t('workspace.taskAgentSpace.task_insight_cycle_number', { cycle: row.cycle })
+const isCycleCollapsed = row => collapsedCycles.value.has(row.id)
+const toggleCycle = row => {
+  const next = new Set(collapsedCycles.value)
+  if (next.has(row.id)) next.delete(row.id); else next.add(row.id)
+  collapsedCycles.value = next
   emit('layout-interaction')
 }
 const title = item => item.display_name || (te('workspace.taskAgentSpace.tool_' + item.tool_name) ? t('workspace.taskAgentSpace.tool_' + item.tool_name) : item.tool_name)
@@ -51,6 +69,46 @@ const copy = async entry => {
 </script>
 <template>
   <div class="task-timeline">
+    <div v-if="!simplified && !nested" class="full-cycle-timeline">
+      <template v-for="row in fullRows" :key="row.id">
+        <article v-if="row.kind !== 'cycle'" class="timeline-entry" :class="row.kind" :data-entry-id="row.id">
+          <div v-if="row.kind === 'user'" class="message-content"><div class="user-text">{{ row.text }}</div></div>
+          <div v-else-if="row.kind === 'question'" class="historical-question">{{ row.text }}</div>
+        </article>
+        <section v-else class="full-cycle-block" :data-cycle-id="row.id">
+          <header class="full-cycle-header">
+            <button type="button" class="full-cycle-toggle" :aria-expanded="!isCycleCollapsed(row)" @click="toggleCycle(row)">
+              <Down :class="{ collapsed: isCycleCollapsed(row) }" />
+              <strong>{{ cycleTitle(row) }}</strong>
+              <span v-if="cycleStatus(row)" class="full-cycle-status">{{ t('workspace.taskAgentSpace.status_' + cycleStatus(row)) }}</span>
+            </button>
+            <time v-if="row.entries[0]?.created_at">{{ formatTaskTime(row.entries[0].created_at, locale) }}</time>
+          </header>
+          <div v-if="!isCycleCollapsed(row)" class="full-cycle-content">
+            <template v-for="item in row.entries" :key="item.id">
+              <div v-if="item.kind === 'reasoning'" class="full-reasoning-block">
+                <TaskAgentReasoning :entry="item" @layout-interaction="emit('layout-interaction', $event)" />
+              </div>
+              <div v-else-if="item.kind === 'assistant' || item.kind === 'final'" class="full-assistant-block">
+                <TextOutput :text="item.text" :show-copy="false" />
+                <time v-if="item.created_at">{{ formatTaskTime(item.created_at, locale) }}</time>
+              </div>
+              <button v-else-if="item.kind === 'tool'" type="button" class="tool-row full-tool-row" @click="emit('result', item)">
+                <Caution v-if="failed(item)" class="attention" /><LoadingFour v-else-if="running(item)" spin /><CheckOne v-else />
+                <strong>{{ title(item) }}</strong><span class="tool-summary">{{ toolDisplaySummary(item) }}</span>
+                <span v-if="failed(item)" class="attention">{{ t('workspace.taskAgentSpace.' + toolStatusKey(item)) }}</span><span class="open-detail">↗</span>
+              </button>
+              <button v-else-if="item.kind === 'sub_agent'" type="button" class="subtask-row" @click="emit('subtask', item)"><Robot /><span>{{ t('workspace.taskAgentSpace.sub_agent') }}</span><LoadingFour v-if="item.status === 'running'" spin /><span class="subtask-status">{{ t('workspace.taskAgentSpace.child_' + item.status) }}</span><span class="open-detail">↗</span></button>
+              <TaskAgentModelError v-else-if="taskModelFailure(item)" :failure="taskModelFailure(item)" :model-config="modelConfig" />
+              <a-alert v-else-if="item.kind === 'error'" type="error" show-icon :message="t('workspace.taskAgentSpace.status_FAILED')" :description="item.text" />
+              <p v-else-if="item.kind === 'memory_compact_completed'" class="tool-note">{{ t('workspace.taskAgentSpace.context_compacted') }}</p>
+              <p v-else-if="item.kind === 'run_cancelled'" class="tool-note">{{ t('workspace.taskAgentSpace.status_INTERRUPTED') }}</p>
+            </template>
+          </div>
+        </section>
+      </template>
+    </div>
+    <template v-if="simplified || nested">
     <article v-for="(entry, index) in rows" :key="entry.id" class="timeline-entry" :class="[entry.kind, { 'before-activity': followsWithActivity(entry, index) }]" :data-entry-id="entry.id">
       <template v-if="entry.kind === 'history'">
         <button type="button" class="history-disclosure" :aria-expanded="historyIsExpanded(entry)" @click="toggleHistory(entry)">
@@ -92,10 +150,26 @@ const copy = async entry => {
       <p v-else-if="entry.kind === 'memory_compact_completed'" class="tool-note">{{ t('workspace.taskAgentSpace.context_compacted') }}</p>
       <p v-else-if="entry.kind === 'run_cancelled'" class="tool-note">{{ t('workspace.taskAgentSpace.status_INTERRUPTED') }}</p>
     </article>
+    </template>
   </div>
 </template>
 <style scoped>
 .task-timeline { display: flex; flex-direction: column; min-width: 0; padding: 0 24px; }
+.full-cycle-timeline { display: flex; flex-direction: column; gap: 14px; }
+.full-cycle-block { min-width: 0; border: var(--light-border); border-radius: 8px; background: var(--component-background); overflow: hidden; }
+.full-cycle-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 0 12px; border-bottom: var(--light-border); background: color-mix(in srgb, var(--component-background) 92%, var(--site-text-color)); color: var(--site-secondary-text-color); font-size: 12px; }
+.full-cycle-header time { flex-shrink: 0; font-size: 11px; }
+.full-cycle-toggle, .full-reasoning-toggle { display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.full-cycle-toggle { color: var(--site-text-color); font-size: 13px; }
+.full-cycle-toggle > svg, .full-reasoning-toggle > svg { width: 14px; height: 14px; flex-shrink: 0; }
+.full-cycle-toggle .collapsed, .full-reasoning-toggle .collapsed { transform: rotate(-90deg); }
+.full-cycle-status { padding: 2px 7px; border-radius: 999px; background: var(--more-hover-background); color: var(--site-secondary-text-color); font-size: 10px; font-weight: 500; }
+.full-cycle-content { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 14px; }
+.full-reasoning-block { padding: 2px 0 8px; border-bottom: var(--light-border); }
+.full-reasoning-toggle { width: 100%; padding: 4px 0; color: var(--site-secondary-text-color); font-size: 12px; }
+.full-assistant-block { min-width: 0; padding: 4px 0 8px; font-size: 14px; line-height: 1.75; }
+.full-assistant-block > time { display: block; margin-top: 5px; color: var(--site-secondary-text-color); font-size: 11px; }
+.full-tool-row { padding: 8px 10px; border: var(--light-border); }
 .history-disclosure { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px; padding: 4px 0; border: 0; border-bottom: var(--light-border); background: transparent; color: var(--site-secondary-text-color); text-align: left; cursor: pointer; font-size: 13px; }
 .history-disclosure > svg { width: 14px; height: 14px; flex-shrink: 0; }.history-disclosure .collapsed { transform: rotate(-90deg); }.history-disclosure small { display: flex; gap: 9px; margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; }.history-content { padding: 0 12px; }
 .timeline-entry { min-width: 0; margin: 12px 0; overflow-wrap: anywhere; }

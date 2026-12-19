@@ -9,7 +9,7 @@ This guide covers setting up a local development environment for VectorVein Desk
 Match the versions verified in the GitHub Actions CI and Release workflows:
 
 - **Backend**
-  - **Python**: `>=3.12, <3.13` (Python 3.12)
+  - **Python**: `>=3.14, <3.15` (Python 3.14)
   - **Package Manager**: [PDM](https://pdm.fming.dev/latest/#installation)
   - Core runtime baseline: `vv-agent==1.3.0` (Contract 45.0.0), `vv-llm==0.10.13`, `mcp==2.3.0`, `pywebview>=6.2.1`, `qdrant-client>=1.20.1`
 - **Frontend**
@@ -97,7 +97,7 @@ pdm run test
 # Run Ruff lint checks (E4, E7, E9, F)
 pdm run lint
 
-# Run ty static type checking (Python 3.12)
+# Run ty static type checking (Python 3.14)
 pdm run typecheck
 ```
 

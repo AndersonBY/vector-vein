@@ -35,6 +35,29 @@ def test_execution_failure_notices_are_scoped_and_do_not_store_exception_text(tm
     assert not process.execution_failed("task1", "task1/turn/one")
 
 
+def test_live_reasoning_is_reset_per_cycle_and_completion_does_not_leak_forward(tmp_path):
+    from task_agent.client import AppServerProcess
+
+    process = AppServerProcess(tmp_path)
+    process._observe({"method": "item/reasoning/delta", "params": {
+        "threadId": "task", "turnId": "task/turn/one", "cycleIndex": 1, "delta": "first cycle",
+    }})
+    process._observe({"method": "item/completed", "params": {
+        "threadId": "task", "turnId": "task/turn/one", "type": "reasoning", "cycleIndex": 1,
+    }})
+    completed = process.live_text("task")
+    assert completed["reasoning"] == "first cycle"
+    assert completed["reasoning_complete"] is True
+
+    process._observe({"method": "item/reasoning/delta", "params": {
+        "threadId": "task", "turnId": "task/turn/one", "cycleIndex": 2, "delta": "second cycle",
+    }})
+    current = process.live_text("task")
+    assert current["cycle_index"] == 2
+    assert current["reasoning"] == "second cycle"
+    assert current["reasoning_complete"] is False
+
+
 def test_internal_summary_keeps_its_frozen_endpoint_when_model_key_matches_wire_id():
     settings = {"VERSION": "2", "endpoints": [
         {"id": "first", "api_key": "synthetic-one", "api_base": "https://first.invalid/v1"},

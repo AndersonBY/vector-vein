@@ -4,8 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { theme } from 'ant-design-vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { BarChart, PieChart } from 'echarts/charts'
-import { GraphicComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { BarChart, CustomChart, PieChart } from 'echarts/charts'
+import { DataZoomComponent, GraphicComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { graphic } from 'echarts/core'
 import VChart from 'vue-echarts'
 import IconButton from '@/components/IconButton.vue'
 import {
@@ -22,7 +23,7 @@ import {
   toolStatusKey,
 } from '@/utils/taskAgentTimeline'
 
-use([CanvasRenderer, BarChart, PieChart, GridComponent, TooltipComponent, MarkLineComponent, GraphicComponent])
+use([CanvasRenderer, BarChart, CustomChart, PieChart, DataZoomComponent, GridComponent, TooltipComponent, MarkLineComponent, GraphicComponent])
 
 const props = defineProps({
   detail: { type: Object, default: null },
@@ -598,6 +599,300 @@ const selectedAgentLane = computed(() => (
 
 const toolBreakdownColors = ['#469ab5', '#6aab9c', '#8c80ac', '#d1a456', '#bd8693', '#647587']
 
+// Timing waterfall. The timeline is the only source of truth available in the
+// desktop runtime, so bars are created from recorded timestamps and durations.
+const timingGroup = ref('cycles')
+const timingIncludeChildren = ref(true)
+const timingSelectedSpan = ref(null)
+const timingDetailsOpen = ref(false)
+const timingChart = ref(null)
+const timingColors = {
+  task: '#809bb6', cycle: '#a0acb5', llm: '#647587', llm_wait: '#469ab5', llm_stream: '#8c80ac', llm_first_chunk: '#469ab5', llm_after_chunk: '#8c80ac', tool: '#6aab9c', tool_queue: '#b7ad84',
+  assistant: '#469ab5', context: '#d1a456', child: '#82a6a0', error: '#bd8693',
+  cycle_prepare: '#8f9ba5', cycle_tail: '#bd8693', handoff: '#d1a456', startup: '#a0acb5', parallel: '#a098b4', unattributed: '#b2b7bf', async_wait: '#71a3a4',
+}
+const timingTimestamp = value => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value > 1e12 ? value : value * 1000
+  if (typeof value !== 'string' || !value.trim()) return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+const timingEntryStart = entry => timingTimestamp(
+  entry?.started_at ?? entry?.start_time ?? entry?.created_at ?? entry?.timestamp,
+)
+const timingEntryDuration = entry => {
+  const value = entry?.duration_ms ?? entry?.durationMs ?? entry?.elapsed_ms
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+const timingKind = entry => {
+  if (entry?.kind === 'tool') return entryDanger(entry) ? 'error' : 'tool'
+  if (entry?.kind === 'sub_agent') return 'child'
+  if (entry?.kind === 'reasoning') return 'reasoning'
+  if (entry?.kind === 'assistant') return 'assistant'
+  if (['memory_compact_started', 'memory_compact_completed', 'context_compaction_failed'].includes(entry?.kind)) return 'context'
+  if (entry?.kind === 'model_success' || entry?.kind === 'model_failure') return entry.kind === 'model_failure' ? 'error' : 'assistant'
+  return 'cycle'
+}
+const timingTitle = entry => {
+  const kind = timingKind(entry)
+  if (kind === 'tool') return toolLabel(entry)
+  if (kind === 'error') return eventTitle(entry)
+  if (kind === 'reasoning') return tr('timing_reasoning')
+  if (kind === 'assistant') return tr('timing_assistant')
+  if (kind === 'context') return tr('timing_context')
+  if (kind === 'child') return tr('timing_child')
+  return entry?.kind || tr('cycle_timing_table')
+}
+const timingData = computed(() => {
+  const raw = props.detail?.timing
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.segments)) return null
+  const normalizeSpan = (span, index) => {
+    const start = timingTimestamp(span?.start)
+    const end = timingTimestamp(span?.end)
+    if (start === null || end === null || end < start) return null
+    return {
+      ...span,
+      id: span.id || `timing-span:${index}`,
+      start,
+      // Preserve a measured 0 ms span. ECharts gives it a one-pixel hit area
+      // when rendered, while the detail view still reports the real duration.
+      end,
+      confirmed: span.confirmed !== false,
+      title: span.title || tr(`timing_${span.kind}`),
+    }
+  }
+  const spans = (raw.spans || []).map(normalizeSpan).filter(Boolean)
+  const segments = raw.segments.map(normalizeSpan).filter(Boolean)
+  const cycles = (raw.cycles || []).map((cycle, index) => ({
+    ...cycle,
+    cycle_index: cycle.cycle_index ?? cycle.cycle,
+    start: timingTimestamp(cycle.start),
+    end: timingTimestamp(cycle.end),
+    id: cycle.id || `timing-cycle:${index}`,
+  })).filter(cycle => cycle.start !== null && cycle.end !== null && cycle.end >= cycle.start)
+  const requests = Array.isArray(raw.requests) ? raw.requests : []
+  const tools = Array.isArray(raw.tools) ? raw.tools : []
+  const children = Array.isArray(raw.children) ? raw.children : []
+  const origin = timingTimestamp(raw.origin) ?? timingTimestamp(raw.start) ?? segments[0]?.start ?? 0
+  const start = timingTimestamp(raw.start) ?? origin
+  const end = timingTimestamp(raw.end) ?? Math.max(start, ...segments.map(span => span.end), start)
+  return {
+    ...raw,
+    origin,
+    start,
+    end,
+    spans,
+    segments,
+    cycles,
+    requests,
+    tools,
+    children,
+  }
+})
+const timingSpanLabel = span => {
+  if (span?.child) return span.child.title || span.child.agent_name || t('workspace.taskAgentSpace.sub_agent')
+  if (span?.request_id) {
+    const request = timingData.value?.requests.find(item => item.request_id === span.request_id)
+    return request ? `#${request.seq ?? '—'} · ${request.model || tr('requests')}` : tr('requests')
+  }
+  if (span?.execution_id) {
+    const tool = timingData.value?.tools.find(item => item.execution_id === span.execution_id)
+    return tool ? toolLabel(tool) : tr('tool_executions')
+  }
+  return span?.title || (span?.kind ? tr(`timing_${span.kind}`) : tr('timing_waterfall'))
+}
+const timingSourceSpan = span => {
+  if (!span || !timingData.value) return span
+  if (span.sourceSpan) return span.sourceSpan
+  const reference = Array.isArray(span.refs) ? span.refs[0] : span.ref
+  return reference ? timingData.value.spans.find(item => item.id === reference) || span : span
+}
+const timingStages = computed(() => {
+  const totals = timingData.value?.totals
+  if (!totals || typeof totals !== 'object') return []
+  return Object.entries(totals)
+    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value > 0)
+    .map(([kind, value]) => ({ kind, value }))
+    .sort((a, b) => b.value - a.value)
+})
+const timingGaps = computed(() => {
+  const spans = [...(timingData.value?.spans || []), ...(timingData.value?.segments || [])]
+  const gapKinds = new Set(['cycle_prepare', 'cycle_tail', 'handoff', 'async_wait', 'tool_queue', 'unattributed', 'startup', 'parallel'])
+  const seen = new Set()
+  return spans.filter(span => gapKinds.has(span.kind)
+    && span.end - span.start >= 1000
+    && !seen.has(span.id) && seen.add(span.id))
+    .sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 8)
+})
+const timingMedian = key => {
+  const values = (timingData.value?.requests || []).map(item => item[key]).filter(value => typeof value === 'number' && Number.isFinite(value)).sort((a, b) => a - b)
+  if (!values.length) return null
+  return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2
+}
+const timingSelectedDetails = computed(() => {
+  const span = timingSelectedSpan.value
+  if (!span || !timingData.value) return null
+  const source = timingSourceSpan(span)
+  if (source.request_id) return timingData.value.requests.find(row => row.request_id === source.request_id) || null
+  if (source.execution_id) return timingData.value.tools.find(row => row.execution_id === source.execution_id) || null
+  return null
+})
+const timingPlot = computed(() => {
+  const data = timingData.value
+  if (data) {
+    const lanes = [tr('timing_main_task')]
+    const laneIds = new Map([['main', 0]])
+    const lane = (key, label) => {
+      if (!laneIds.has(key)) { laneIds.set(key, lanes.length); lanes.push(label) }
+      return laneIds.get(key)
+    }
+    const mainBars = data.segments.map((span, index) => ({ ...span, id: span.id || `segment:${index}`, sourceSpan: timingSourceSpan(span), lane: 0, title: timingSpanLabel(timingSourceSpan(span)) }))
+    const bars = [...mainBars]
+    if (timingGroup.value === 'cycles') {
+      for (const cycle of data.cycles) {
+        const cycleLane = lane(`cycle:${cycle.cycle_index}`, tr('cycle_number', { cycle: cycle.cycle_index }))
+        for (const segment of data.segments) {
+          const start = Math.max(cycle.start, segment.start)
+          const end = Math.min(cycle.end, segment.end)
+          if (end > start) bars.push({ ...segment, id: `${segment.id}:cycle:${cycle.cycle_index}`, sourceSpan: timingSourceSpan(segment), start, end, lane: cycleLane, title: timingSpanLabel(timingSourceSpan(segment)) })
+        }
+      }
+    } else {
+      const requests = new Map(data.requests.map(row => [row.request_id, row]))
+      const tools = new Map(data.tools.map(row => [row.execution_id, row]))
+      for (const span of data.spans) {
+        const request = requests.get(span.request_id)
+        const tool = tools.get(span.execution_id)
+        const key = request ? `request:${request.request_id}` : tool ? `tool:${tool.execution_id}` : `cycle:${span.cycle_index}`
+        const label = request ? `#${request.seq ?? '—'} · ${request.model || tr('requests')}` : tool ? `${tr('cycle_number', { cycle: tool.cycle_index })} · ${toolLabel(tool)}` : `${tr('cycle_number', { cycle: span.cycle_index })} · ${tr('timing_gaps')}`
+        bars.push({ ...span, sourceSpan: timingSourceSpan(span), lane: lane(key, label), title: label })
+      }
+    }
+    if (timingIncludeChildren.value) {
+      for (const child of data.children) {
+        const childStart = timingTimestamp(child.start ?? child.created_at ?? child.started_at)
+        const childEnd = timingTimestamp(child.end ?? child.updated_at ?? child.completed_at ?? child.completed_at)
+        if (childStart === null || childEnd === null || childEnd < childStart) continue
+        const childLane = lane(`child:${child.id || child.child_session_id}`, child.title || child.agent_name || t('workspace.taskAgentSpace.sub_agent'))
+        bars.push({ id: `child:${child.id || child.child_session_id}`, start: childStart, end: childEnd, lane: childLane, kind: 'child', title: child.title || child.agent_name || t('workspace.taskAgentSpace.sub_agent'), child, confirmed: child.confirmed !== false })
+      }
+    }
+    return { origin: data.origin, start: data.start, end: data.end, lanes, bars }
+  }
+  const entries = summary.value.timeline
+    .map((entry, index) => ({ entry, index, start: timingEntryStart(entry), duration: timingEntryDuration(entry) }))
+    .filter(item => item.start !== null)
+    .sort((a, b) => a.start - b.start || a.index - b.index)
+  const taskStart = timingTimestamp(summary.value.timeline[0]?.created_at) ?? timingTimestamp(props.task?.created_at)
+  const activeTaskStart = taskStart ?? entries[0]?.start
+  if (activeTaskStart === undefined || activeTaskStart === null || !entries.length) return { origin: 0, start: 0, end: 0, lanes: [], bars: [] }
+  const cycleMap = new Map()
+  const eventRows = entries.map((item, index) => {
+    const end = item.duration === null ? item.start + 1 : item.start + item.duration
+    const row = { ...item, end: Math.max(item.start + 1, end), kind: timingKind(item.entry), title: timingTitle(item.entry), confirmed: item.duration !== null }
+    if (Number.isFinite(item.entry?.cycle)) {
+      const cycle = Number(item.entry.cycle)
+      const current = cycleMap.get(cycle)
+      if (!current) cycleMap.set(cycle, { cycle, start: item.start, end: row.end, events: [row] })
+      else { current.start = Math.min(current.start, item.start); current.end = Math.max(current.end, row.end); current.events.push(row) }
+    }
+    return row
+  })
+  const lastRecordedEnd = Math.max(...eventRows.map(row => row.end), activeTaskStart + 1)
+  const taskEnd = timingTimestamp(props.task?.updated_at ?? props.task?.complete_time) ?? lastRecordedEnd
+  const end = Math.max(activeTaskStart + 1, taskEnd, lastRecordedEnd)
+  const lanes = [tr('timing_main_task')]
+  const laneIds = new Map([['task', 0]])
+  const lane = (id, label) => {
+    if (!laneIds.has(id)) { laneIds.set(id, lanes.length); lanes.push(label) }
+    return laneIds.get(id)
+  }
+  const bars = [{ id: 'task', start: activeTaskStart, end, lane: 0, kind: 'task', title: tr('timing_main_task'), confirmed: Boolean(props.task?.updated_at || props.task?.complete_time) }]
+  if (timingGroup.value === 'cycles') {
+    for (const cycle of [...cycleMap.values()].sort((a, b) => a.cycle - b.cycle)) {
+      const cycleLane = lane(`cycle:${cycle.cycle}`, tr('cycle_number', { cycle: cycle.cycle }))
+      for (const item of cycle.events) bars.push({ ...item, id: `${item.entry.id || item.index}:cycle`, lane: cycleLane })
+    }
+  } else {
+    for (const item of eventRows) {
+      const entry = item.entry
+      const key = `${entry.kind}:${entry.id || item.index}`
+      bars.push({ ...item, id: key, lane: lane(key, item.title) })
+    }
+  }
+  if (timingIncludeChildren.value) {
+    for (const child of summary.value.subtasks) {
+      const childStart = timingTimestamp(child.created_at)
+      if (childStart === null) continue
+      const childEnd = timingTimestamp(child.updated_at ?? child.completed_at) ?? (child.isRunning ? Date.now() : childStart + 1)
+      if (childEnd < childStart) continue
+      const childLane = lane(`child:${child.child_session_id || child.id}`, child.title || t('workspace.taskAgentSpace.sub_agent'))
+      bars.push({ id: `child:${child.child_session_id || child.id}`, start: childStart, end: Math.max(childStart + 1, childEnd), lane: childLane, kind: 'child', title: child.title || t('workspace.taskAgentSpace.sub_agent'), entry: child, confirmed: Boolean(child.updated_at || child.completed_at) })
+    }
+  }
+  return { origin: activeTaskStart, start: activeTaskStart, end, lanes, bars }
+})
+const timingOption = computed(() => {
+  const plot = timingPlot.value
+  if (!plot.bars.length) return {}
+  return {
+    animation: false,
+    grid: { left: 132, right: 24, top: 12, bottom: 64 },
+    tooltip: {
+      trigger: 'item',
+      confine: true,
+      formatter: params => {
+        const span = plot.bars[params.dataIndex]
+        if (!span) return ''
+        const status = span.confirmed ? formatDuration(span.end - span.start) : tr('timing_unmeasured')
+        return `<strong>${escapeHtml(span.title)}</strong><br>${escapeHtml(formatClock(span.start))} → ${escapeHtml(formatClock(span.end))}<br>${escapeHtml(status)}`
+      },
+    },
+    xAxis: { type: 'value', min: plot.start - plot.origin, max: Math.max(1, plot.end - plot.origin), axisLabel: { color: token.value.colorTextSecondary, fontSize: 10, formatter: value => formatDuration(value) }, splitLine: { lineStyle: { color: token.value.colorBorderSecondary } } },
+    yAxis: { type: 'category', inverse: true, data: plot.lanes, axisTick: { show: false }, axisLine: { show: false }, axisLabel: { width: 120, overflow: 'truncate', color: token.value.colorTextSecondary, fontSize: 10 } },
+    dataZoom: [{ type: 'slider', xAxisIndex: 0, filterMode: 'weakFilter', bottom: 8, height: 24, showDataShadow: false, borderColor: token.value.colorBorderSecondary, fillerColor: 'rgba(21,158,188,.12)' }, { type: 'slider', yAxisIndex: 0, filterMode: 'weakFilter', right: 0, top: 10, bottom: 64, width: 9, startValue: 0, endValue: Math.min(12, plot.lanes.length - 1), show: plot.lanes.length > 13, showDetail: false }],
+    series: [{ type: 'custom', encode: { x: [1, 2], y: 0 }, data: plot.bars.map(span => [span.lane, span.start - plot.origin, span.end - plot.origin]), renderItem: (params, api) => {
+      const span = plot.bars[params.dataIndex]
+      const left = api.coord([api.value(1), api.value(0)]), right = api.coord([api.value(2), api.value(0)])
+      const height = Math.min(22, api.size([0, 1])[1] * 0.62)
+      const shape = graphic.clipRectByRect({ x: left[0], y: left[1] - height / 2, width: Math.max(1, right[0] - left[0]), height }, params.coordSys)
+      return shape ? { type: 'rect', shape, style: { fill: timingColors[span.kind] || timingColors.cycle, opacity: span.confirmed ? 1 : 0.46, stroke: span.confirmed ? undefined : token.value.colorTextSecondary, lineDash: span.confirmed ? undefined : [3, 2] }, emphasis: { style: { stroke: token.value.colorText, lineWidth: 1.5 } } } : null
+    } }],
+  }
+})
+const timingChartClick = event => {
+  if (event?.componentType !== 'series') return
+  const span = timingPlot.value.bars[event.dataIndex]
+  if (!span) return
+  selectTimingSpan(span)
+}
+const timingRequestSpan = request => {
+  if (!request) return null
+  const existing = timingData.value?.spans.find(span => span.request_id === request.request_id)
+  if (existing) return existing
+  const start = timingTimestamp(request.start ?? request.started_at) ?? timingData.value?.start ?? 0
+  const duration = typeof request.duration_ms === 'number' && Number.isFinite(request.duration_ms) ? request.duration_ms : 1
+  const end = timingTimestamp(request.end ?? request.ended_at) ?? start + Math.max(1, duration)
+  return { id: `request:${request.request_id || request.seq || 'unknown'}`, request_id: request.request_id, kind: 'llm', start, end: Math.max(start + 1, end), confirmed: request.duration_ms != null || request.end != null || request.ended_at != null, title: timingSpanLabel(request) }
+}
+const timingToolEntry = span => {
+  const source = timingSourceSpan(span)
+  return summary.value.tools.find(tool => tool.execution_id === source?.execution_id || tool.tool_call_id === source?.tool_call_id) || timingSelectedDetails.value
+}
+const inspectTimingRequest = request => {
+  selectedKey.value = request?.id || request?.request_id || ''
+  activeTab.value = 'context'
+  timingDetailsOpen.value = false
+}
+const selectTimingSpan = (span, zoom = false) => {
+  if (!span) return
+  timingSelectedSpan.value = span
+  timingDetailsOpen.value = true
+  if (zoom && timingChart.value && timingPlot.value.end > timingPlot.value.start) {
+    timingChart.value.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: Math.max(timingPlot.value.start, span.start - 500) - timingPlot.value.origin, endValue: Math.min(timingPlot.value.end, span.end + 500) - timingPlot.value.origin })
+  }
+}
+
 // Context fetching with stale-response & unmount protection.
 let alive = true
 let contextSeq = 0
@@ -648,6 +943,9 @@ watch(() => props.task?.tid, () => {
   eventSearch.value = ''
   sidebarSearch.value = ''
   selectedAgentId.value = ''
+  timingSelectedSpan.value = null
+  timingDetailsOpen.value = false
+  timingGroup.value = 'cycles'
   readAt.value = new Date().toISOString()
   if (props.active && canLoadContext.value) void loadContext()
 }, { immediate: true })
@@ -1342,27 +1640,53 @@ defineExpose({
         <div class="inspector-metrics">
           <div>
             <span>{{ tr('duration') }}</span>
-            <strong class="mono">{{ formatDuration(summary.timing.wallMs) }}</strong>
-            <small>{{ tr('wall_clock_detail') }}</small>
+            <strong class="mono">{{ formatDuration(timingData ? timingData.task_wall_ms : summary.timing.wallMs) }}</strong>
+            <small>{{ tr(timingData ? 'timing_task_wall' : 'wall_clock_detail') }}</small>
           </div>
           <div>
-            <span>{{ tr('tool_work') }}</span>
-            <strong class="mono">{{ formatDuration(summary.timing.toolDurationTotalMs) }}</strong>
-            <small>{{ tr('measured_tools', { measured: summary.timing.measuredToolCount, total: summary.tools.length }) }}</small>
+            <span>{{ tr(timingData ? 'timing_llm_work' : 'tool_work') }}</span>
+            <strong class="mono">{{ formatDuration(timingData ? timingData.llm_work_ms : summary.timing.toolDurationTotalMs) }}</strong>
+            <small>{{ tr(timingData ? 'timing_cumulative' : 'measured_tools', timingData ? {} : { measured: summary.timing.measuredToolCount, total: summary.tools.length }) }}</small>
           </div>
           <div>
-            <span>{{ tr('requests') }}</span>
-            <strong class="mono">{{ formatCount(summary.requestCount) }}</strong>
-            <small>{{ summary.timing.modelDurationTotalMs != null ? formatDuration(summary.timing.modelDurationTotalMs) : tr('llm_timing_note') }}</small>
+            <span>{{ tr(timingData ? 'timing_tool_work' : 'requests') }}</span>
+            <strong class="mono">{{ formatDuration(timingData ? timingData.tool_work_ms : summary.timing.modelDurationTotalMs) }}</strong>
+            <small>{{ tr(timingData ? 'timing_launch_separate' : 'llm_timing_note') }}</small>
           </div>
           <div>
-            <span>{{ tr('cycles') }}</span>
-            <strong class="mono">{{ formatCount(summary.cycleCount) }}</strong>
-            <small>{{ tr('cycle_count') }}</small>
+            <span>{{ tr(timingData ? 'timing_ttft_median' : 'cycles') }}</span>
+            <strong class="mono">{{ timingData ? (timingMedian('first_token_ms') == null ? tr('timing_not_captured') : formatDuration(timingMedian('first_token_ms'))) : formatCount(summary.cycleCount) }}</strong>
+            <small>{{ timingData ? tr('timing_ttft_coverage', { count: timingData.ttft_samples || 0, total: timingData.requests.length }) : tr('cycle_count') }}</small>
           </div>
         </div>
 
-        <div class="timing-summary">
+        <div v-if="timingData" class="timing-reference-summary">
+          <section>
+            <div class="inspector-section-title"><h3>{{ tr('timing_wall_breakdown') }}</h3></div>
+            <p class="inspector-description">{{ tr('timing_wall_scope', { duration: formatDuration(timingData.wall_ms) }) }}</p>
+            <div class="timing-strip timing-wall-strip" :aria-label="tr('timing_wall_breakdown')">
+              <button v-for="stage in timingStages" :key="stage.kind" type="button" :style="{ flex: stage.value, background: timingColors[stage.kind] || timingColors.unattributed }" :title="`${tr(`timing_${stage.kind}`)} · ${formatDuration(stage.value)}`" :aria-label="`${tr(`timing_${stage.kind}`)} · ${formatDuration(stage.value)}`" @click="selectTimingSpan(timingData.spans.find(span => span.kind === stage.kind) || timingData.segments.find(span => span.kind === stage.kind))" />
+            </div>
+            <div class="timing-stage-list">
+              <div v-for="stage in timingStages" :key="stage.kind">
+                <span><i :style="{ background: timingColors[stage.kind] || timingColors.unattributed }"></i>{{ tr(`timing_${stage.kind}`) }}</span>
+                <b class="mono">{{ formatDuration(stage.value) }}</b>
+                <small class="mono">{{ timingData.wall_ms > 0 ? formatPercent(stage.value / timingData.wall_ms) : '—' }}</small>
+              </div>
+            </div>
+          </section>
+          <section>
+            <div class="inspector-section-title"><h3>{{ tr('timing_focus') }}</h3></div>
+            <p class="inspector-description">{{ tr('timing_focus_help') }}</p>
+            <button v-for="span in timingGaps" :key="span.id" type="button" class="timing-gap" @click="selectTimingSpan(span, true)">
+              <span><strong>{{ span.cycle_index != null ? tr('cycle_number', { cycle: span.cycle_index }) + ' · ' : '' }}{{ tr(`timing_${span.kind}`) }}</strong><small>{{ formatClock(span.start) }} → {{ formatClock(span.end) }}</small></span>
+              <b class="mono">{{ formatDuration(span.end - span.start) }}</b>
+            </button>
+            <p v-if="!timingGaps.length" class="inspector-empty compact">{{ tr('timing_no_gaps') }}</p>
+          </section>
+        </div>
+
+        <div v-else class="timing-summary">
           <section>
             <div class="inspector-section-title"><h3>{{ tr('tool_breakdown') }}</h3></div>
             <template v-if="summary.timing.toolDurationTotalMs !== null && summary.timing.toolBreakdown.length">
@@ -1414,6 +1738,69 @@ defineExpose({
           </section>
         </div>
 
+        <div class="timing-chart-heading">
+          <div>
+            <h3>{{ tr('timing_waterfall') }}</h3>
+            <p class="inspector-description">{{ tr('timing_waterfall_hint') }}</p>
+          </div>
+          <div class="timing-chart-controls">
+            <a-segmented
+              v-model:value="timingGroup"
+              :options="[
+                { label: tr('timing_group_cycles'), value: 'cycles' },
+                { label: tr('timing_group_calls'), value: 'calls' },
+              ]"
+            />
+            <label class="timing-children-toggle">
+              <a-switch v-model:checked="timingIncludeChildren" size="small" />
+              {{ tr('timing_show_children') }}
+            </label>
+            <IconButton size="small" :text="tr('timing_full_range')" @click="timingChart?.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, start: 0, end: 100 })">
+              <template #icon><Timeline :size="14" /></template>
+            </IconButton>
+          </div>
+        </div>
+        <div v-if="active && timingPlot.bars.length" class="timing-waterfall-scroll">
+          <VChart
+            ref="timingChart"
+            class="timing-waterfall"
+            :option="timingOption"
+            autoresize
+            :style="{ height: `${Math.max(250, Math.min(620, timingPlot.lanes.length * 34 + 100))}px` }"
+            :aria-label="tr('timing_waterfall')"
+            @click="timingChartClick"
+          />
+        </div>
+        <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
+        <div v-if="timingSelectedSpan" class="timing-selected-detail">
+          <strong>{{ timingSpanLabel(timingSourceSpan(timingSelectedSpan)) }}</strong>
+          <span>{{ formatClock(timingSelectedSpan.start) }} → {{ formatClock(timingSelectedSpan.end) }}</span>
+          <span class="mono">{{ timingSelectedSpan.confirmed ? formatDuration(timingSelectedSpan.end - timingSelectedSpan.start) : tr('timing_unmeasured') }}</span>
+        </div>
+
+        <template v-if="timingData">
+          <div class="inspector-section-title ledger-title">
+            <h3>{{ tr('timing_request_details') }}</h3>
+            <span class="mono">{{ formatCount(timingData.requests.length) }}</span>
+          </div>
+          <div v-if="timingData.requests.length" class="inspector-table-wrapper">
+            <table class="inspector-table timing-request-table">
+              <thead><tr><th>{{ tr('requests') }}</th><th>{{ tr('timing_total') }}</th><th>TTFT</th><th>TTFC</th><th>{{ tr('timing_first_text') }}</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="request in timingData.requests" :key="request.request_id">
+                  <td><strong>#{{ request.seq ?? '—' }} · {{ request.model || '—' }}</strong><small>{{ tr('cycle_number', { cycle: request.cycle_index ?? '—' }) }} · {{ request.operation || request.purpose || '—' }}</small></td>
+                  <td class="mono">{{ formatDuration(request.duration_ms) }}</td>
+                  <td class="mono">{{ formatDuration(request.first_token_ms) }}</td>
+                  <td class="mono">{{ formatDuration(request.first_chunk_ms) }}</td>
+                  <td class="mono">{{ formatDuration(request.first_text_ms) }}</td>
+                  <td><button type="button" class="table-link-btn" @click="inspectTimingRequest(request)">{{ tr('inspect_request') }}</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
+        </template>
+
         <div class="inspector-section-title ledger-title">
           <h3>{{ tr('cycle_timing_table') }}</h3>
           <span class="mono">{{ formatCount(summary.cycleRows.length) }}</span>
@@ -1449,6 +1836,24 @@ defineExpose({
         <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
       </section>
     </main>
+
+    <a-drawer v-model:open="timingDetailsOpen" :title="timingSelectedSpan ? timingSpanLabel(timingSourceSpan(timingSelectedSpan)) : tr('timing_waterfall')" :width="420" @close="timingDetailsOpen = false">
+      <template v-if="timingSelectedSpan">
+        <dl class="timing-detail-facts">
+          <div><dt>{{ tr('timing_start') }}</dt><dd class="mono">{{ formatClock(timingSelectedSpan.start) }}</dd></div>
+          <div><dt>{{ tr('timing_end') }}</dt><dd class="mono">{{ timingSelectedSpan.confirmed === false ? tr('timing_unclosed') : formatClock(timingSelectedSpan.end) }}</dd></div>
+          <div><dt>{{ tr('timing_total') }}</dt><dd class="mono">{{ timingSelectedSpan.confirmed === false ? tr('timing_unmeasured') : formatDuration(timingSelectedSpan.end - timingSelectedSpan.start) }}</dd></div>
+          <div v-if="timingSelectedSpan.cycle_index != null"><dt>{{ tr('cycle') }}</dt><dd class="mono">{{ timingSelectedSpan.cycle_index }}</dd></div>
+          <div v-if="timingSelectedDetails"><dt>{{ timingSelectedDetails.model ? tr('requests') : tr('tool') }}</dt><dd>{{ timingSelectedDetails.model || timingSelectedDetails.tool_name || '—' }}</dd></div>
+          <div v-if="timingSelectedDetails?.status"><dt>{{ tr('status') }}</dt><dd>{{ timingSelectedDetails.status }}</dd></div>
+        </dl>
+        <div class="timing-detail-actions">
+          <button v-if="timingSourceSpan(timingSelectedSpan).request_id" type="button" class="table-link-btn" @click="inspectTimingRequest(timingSelectedDetails)">{{ tr('inspect_request') }}</button>
+          <button v-if="timingSourceSpan(timingSelectedSpan).execution_id && timingToolEntry(timingSelectedSpan)" type="button" class="table-link-btn" @click="emit('open-tool', timingToolEntry(timingSelectedSpan)); timingDetailsOpen = false">{{ tr('open_source_tool') }}</button>
+          <button v-if="timingSelectedSpan.child" type="button" class="table-link-btn" @click="emit('open-subtask', timingSelectedSpan.child); timingDetailsOpen = false">{{ tr('open_subtask') }}</button>
+        </div>
+      </template>
+    </a-drawer>
 
     <a-modal v-model:open="infoOpen" :title="tr('data_info')" :footer="null">
       <dl class="inspector-guide">
@@ -2431,6 +2836,133 @@ defineExpose({
   white-space: nowrap;
 }
 
+.timing-chart-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 24px 0 12px;
+}
+
+.timing-chart-heading h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.timing-chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.timing-children-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.timing-waterfall-scroll {
+  overflow: auto;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+}
+
+.timing-waterfall {
+  width: 100%;
+  min-width: 520px;
+}
+
+.timing-selected-detail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 5px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.timing-selected-detail strong {
+  color: var(--inspector-text);
+  font-weight: 500;
+}
+
+.timing-selected-detail .mono {
+  margin-left: auto;
+  color: var(--inspector-text);
+}
+
+.timing-reference-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 32px;
+  margin: 22px 0 26px;
+}
+
+.timing-wall-strip {
+  display: flex;
+  height: 18px;
+  gap: 1px;
+  margin: 18px 0;
+}
+
+.timing-wall-strip button {
+  min-width: 2px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.timing-detail-facts {
+  margin: 0;
+}
+
+.timing-detail-facts > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--inspector-line);
+}
+
+.timing-detail-facts dt {
+  color: var(--inspector-muted);
+}
+
+.timing-detail-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.timing-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.timing-request-table strong {
+  display: block;
+  font-weight: 500;
+}
+
+.timing-request-table small {
+  display: block;
+  margin-top: 4px;
+  color: var(--inspector-muted);
+  font-size: 10px;
+}
+
 .inspector-empty {
   padding: 22px 0;
   color: var(--inspector-muted);
@@ -2467,7 +2999,8 @@ defineExpose({
   }
 
   .inspector-overview-grid,
-  .timing-summary {
+  .timing-summary,
+  .timing-reference-summary {
     grid-template-columns: minmax(0, 1fr);
     gap: 22px;
   }

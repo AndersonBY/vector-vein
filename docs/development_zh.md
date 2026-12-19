@@ -9,7 +9,7 @@
 请确保本地开发环境满足以下版本约束（与 GitHub Actions CI/Release 基线一致）：
 
 - **后端环境**
-  - **Python**：`>=3.12, <3.13`（固定使用 Python 3.12）
+  - **Python**：`>=3.14, <3.15`（固定使用 Python 3.14）
   - **包管理器**：[PDM](https://pdm.fming.dev/latest/#installation)
   - 核心运行时依赖基线：`vv-agent==1.3.0`（Contract 45.0.0）、`vv-llm==0.10.13`、`mcp==2.3.0`、`pywebview>=6.2.1`、`qdrant-client>=1.20.1`
 - **前端环境**
@@ -97,7 +97,7 @@ pdm run test
 # 运行 Ruff 代码检查（保持与 CI 一致的 E4,E7,E9,F 规则集）
 pdm run lint
 
-# 运行 ty 静态类型检查（Python 3.12）
+# 运行 ty 静态类型检查（Python 3.14）
 pdm run typecheck
 ```
 

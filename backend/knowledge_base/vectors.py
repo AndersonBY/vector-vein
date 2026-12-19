@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import sys
 
 from .storage import KnowledgeError, safe_path
 
@@ -29,6 +30,10 @@ class EmbeddedVectors:
         if os.getpid() != self.pid:
             raise KnowledgeError("wrong_process", "Knowledge indexes are owned by the desktop process.", 503)
         if self.client is None:
+            # protobuf 4.x is kept because bilili pins that ABI, while its C
+            # extension is not compatible with Python 3.14's type checks.
+            if sys.version_info >= (3, 14):
+                os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
             from qdrant_client import QdrantClient
 
             safe_path(self.path, exists=False)
@@ -41,9 +46,9 @@ class EmbeddedVectors:
         return "kb_" + kb_id
 
     def write(self, kb_id, dimension, chunks, vectors, token):
+        client = self._client()
         from qdrant_client.models import Distance, PointStruct, VectorParams
 
-        client = self._client()
         collection = self.collection(kb_id)
         if not client.collection_exists(collection):
             client.create_collection(collection, vectors_config=VectorParams(size=dimension, distance=Distance.COSINE))
@@ -54,11 +59,11 @@ class EmbeddedVectors:
         ], wait=True)
 
     def search(self, kb_id, vector, tokens, limit):
-        from qdrant_client.models import FieldCondition, Filter, MatchAny
-
         if not tokens:
             return []
         client = self._client()
+        from qdrant_client.models import FieldCondition, Filter, MatchAny
+
         if not client.collection_exists(self.collection(kb_id)):
             return []
         result = client.query_points(
@@ -69,9 +74,9 @@ class EmbeddedVectors:
         return [str(point.id).replace("-", "") for point in result.points]
 
     def delete_document(self, kb_id, document_id):
+        client = self._client()
         from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
 
-        client = self._client()
         if not client.collection_exists(self.collection(kb_id)):
             return
         condition = Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=document_id))])
