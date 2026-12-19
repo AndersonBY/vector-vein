@@ -45,7 +45,9 @@ a = Analysis(
     hookspath=["./hooks"],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # NLTK is an optional transitive dependency. Its PyInstaller runtime hook
+    # imports scipy.stats during bootstrap and crashes in the frozen module.
+    excludes=["nltk"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

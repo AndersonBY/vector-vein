@@ -9,6 +9,7 @@ import shutil
 import argparse
 import platform
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def run_cmd(cmd: str | list[str], cwd: Path | None = None):
 
 
 def build_production(version):
-    run_cmd(["pyinstaller", "main.spec", "--noconfirm"])
+    run_cmd([sys.executable, "-m", "PyInstaller", "main.spec", "--noconfirm"])
     # Create a version file in ./dist/vector-vein/
     version_txt_path = APP_DIST_DIR / "version.txt"
     if not version_txt_path.parent.exists():
@@ -78,7 +79,7 @@ def build_production(version):
 
 
 def build_development(version):
-    run_cmd(["pyinstaller", "debug.spec", "--noconfirm"])
+    run_cmd([sys.executable, "-m", "PyInstaller", "debug.spec", "--noconfirm"])
     # Create a version file in ./dist/vector-vein/
     version_txt_path = APP_DIST_DIR / "version.txt"
     if not version_txt_path.parent.exists():
