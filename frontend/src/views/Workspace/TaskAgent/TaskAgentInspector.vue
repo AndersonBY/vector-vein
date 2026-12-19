@@ -1,86 +1,2520 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { theme } from 'ant-design-vue'
+import { use } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { BarChart, PieChart } from 'echarts/charts'
+import { GraphicComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import VChart from 'vue-echarts'
 import IconButton from '@/components/IconButton.vue'
-import { Refresh, RadarThree, CheckOne, Caution, Tool, Robot, Time, LoadingFour } from '@/icons'
-import { formatTaskTime } from '@/utils/taskAgentPresentation'
+import {
+  Caution, CheckOne, Close, Data, Info, Left, LoadingFour,
+  MindMapping, RadarThree, Refresh, Right, Robot, Time, Timeline, Tool,
+} from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
+import { formatTaskTime } from '@/utils/taskAgentPresentation'
+import {
+  INSPECTOR_CONTEXT_COLORS,
+  buildTaskInsightSummary,
+  formatInspectorCompact,
+  formatInspectorDuration,
+  toolStatusKey,
+} from '@/utils/taskAgentTimeline'
 
-const props = defineProps({ detail: { type: Object, default: null }, task: { type: Object, default: null } })
-const emit = defineEmits(['refresh'])
-const { t, locale } = useI18n()
-const activeTab = ref('overview')
-const contextData = ref(null)
-const contextLoading = ref(false)
-const tabs = ['overview', 'timeline', 'context', 'agents', 'timing']
-const entries = computed(() => Array.isArray(props.detail?.timeline) ? props.detail.timeline : [])
-const requests = computed(() => entries.value.filter(entry => ['model_success', 'model_failure'].includes(entry.kind)))
-const tools = computed(() => entries.value.filter(entry => entry.kind === 'tool'))
-const subtasks = computed(() => entries.value.filter(entry => entry.kind === 'sub_agent'))
-const failures = computed(() => entries.value.filter(entry => entry.kind === 'error' || entry.kind === 'model_failure' || ['error', 'failed', 'cancelled', 'unknown'].includes(String(entry.status || '').toLowerCase())))
-const usage = computed(() => props.detail?.token_usage || {})
-const cycles = computed(() => new Set(entries.value.map(entry => entry.cycle).filter(Number.isFinite)).size)
-const duration = computed(() => {
-  const start = Date.parse(props.task?.created_at || '')
-  if (!Number.isFinite(start)) return '—'
-  const end = ['COMPLETED', 'FAILED', 'INTERRUPTED', 'CANCELLED'].includes(props.task?.status) ? Date.parse(props.task?.updated_at || '') : Date.now()
-  if (!Number.isFinite(end)) return '—'
-  const seconds = Math.max(0, Math.floor((end - start) / 1000))
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+use([CanvasRenderer, BarChart, PieChart, GridComponent, TooltipComponent, MarkLineComponent, GraphicComponent])
+
+const props = defineProps({
+  detail: { type: Object, default: null },
+  task: { type: Object, default: null },
+  active: { type: Boolean, default: true },
 })
-const number = value => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(locale.value) : '—'
-const compact = value => typeof value === 'number' && Number.isFinite(value) ? value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value) : '—'
-const stamp = value => value ? formatTaskTime(value, locale.value) : '—'
-const statusText = entry => entry.status || entry.kind.replaceAll('_', ' ')
-const statusClass = entry => ['error', 'failed', 'cancelled', 'unknown', 'model_failure'].includes(String(entry.status || entry.kind).toLowerCase()) ? 'danger' : ''
-const latestRequest = computed(() => requests.value.at(-1))
-const requestTrend = computed(() => requests.value.slice(-12).map((entry, index) => ({ id: entry.id || index, value: entry.usage?.input_tokens || 0, status: entry.kind === 'model_failure' ? 'danger' : 'ok' })))
-const maxRequestInput = computed(() => Math.max(1, ...requestTrend.value.map(row => row.value)))
-const contextTotal = computed(() => contextData.value?.context?.estimates?.total ?? null)
-const contextWindow = computed(() => contextData.value?.context?.limits?.contextWindow ?? null)
-const contextRatio = computed(() => contextTotal.value && contextWindow.value ? Math.min(100, contextTotal.value / contextWindow.value * 100) : 0)
-const compaction = computed(() => contextData.value?.compaction || props.detail?.timeline?.findLast?.(entry => entry.kind === 'memory_compact_completed'))
-const noteworthy = computed(() => entries.value.filter(entry => ['error', 'model_failure', 'memory_compact_completed', 'run_cancelled'].includes(entry.kind) || ['error', 'failed', 'cancelled', 'unknown'].includes(String(entry.status || '').toLowerCase())).slice(-8).reverse())
-const timingRows = computed(() => requests.value.map((entry, index) => ({ ...entry, index: index + 1, duration: entry.duration_ms ?? entry.metadata?.duration_ms ?? null })))
+const emit = defineEmits(['refresh', 'open-tool', 'open-subtask'])
+
+const { t, te, locale } = useI18n()
+const { token } = theme.useToken()
+const tr = (key, values) => t(`workspace.taskAgentSpace.task_insight_${key}`, values || {})
+
+const activeTab = ref('overview')
+const contextPayload = ref(null)
+const contextLoading = ref(false)
+const contextError = ref(false)
+const readAt = ref(new Date().toISOString())
+const infoOpen = ref(false)
+
+const trendMode = ref('total')
+const cycleChartMode = ref('activity')
+const sidebarSearch = ref('')
+const selectedKey = ref('')
+
+const eventFilter = ref('all')
+const eventSearch = ref('')
+const cycleFilter = ref(null)
+const selectedEvent = ref(null)
+const selectedAgentId = ref('')
+
+const navs = [
+  { id: 'overview', icon: RadarThree },
+  { id: 'timeline', icon: Timeline },
+  { id: 'context', icon: Data },
+  { id: 'agents', icon: MindMapping },
+  { id: 'timing', icon: Time },
+]
+
+const summary = computed(() => buildTaskInsightSummary(props.detail, props.task, contextPayload.value))
+
+const canLoadContext = computed(() => (
+  Boolean(props.task?.tid)
+  && !props.detail?.archived
+  && !props.detail?.start_pending
+  && props.task?.status !== 'PENDING'
+))
+
+const contextNoticeKey = computed(() => {
+  if (props.detail?.archived) return 'context_archived_note'
+  if (props.detail?.start_pending || props.task?.status === 'PENDING') return 'context_pending_note'
+  if (contextError.value) return 'context_load_failed'
+  return ''
+})
+
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
+const formatCount = value => (typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(locale.value) : '—')
+const formatCompact = value => formatInspectorCompact(value)
+const formatPercent = ratio => (typeof ratio === 'number' && Number.isFinite(ratio)
+  ? new Intl.NumberFormat(locale.value, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(ratio)
+  : '—')
+const formatSigned = value => (typeof value === 'number' && Number.isFinite(value)
+  ? `${value > 0 ? '+' : value < 0 ? '−' : ''}${formatCompact(Math.abs(value))}`
+  : '—')
+const formatStamp = value => {
+  if (!value) return '—'
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const ms = value > 1e12 ? value : value * 1000
+    return formatTaskTime(new Date(ms).toISOString(), locale.value)
+  }
+  return formatTaskTime(value, locale.value)
+}
+const formatClock = value => {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString(locale.value, { hour12: false })
+}
+const formatDuration = ms => formatInspectorDuration(ms)
+
+const toolLabel = item => (
+  item?.display_name
+  || item?.displayName
+  || (item?.tool_name && te(`workspace.taskAgentSpace.tool_${item.tool_name}`)
+    ? t(`workspace.taskAgentSpace.tool_${item.tool_name}`)
+    : item?.tool_name || item?.toolName || tr('tools'))
+)
+
+const statusLabel = entry => {
+  if (!entry) return '—'
+  if (entry.kind === 'tool') {
+    const key = `workspace.taskAgentSpace.${toolStatusKey(entry)}`
+    if (te(key)) return t(key)
+    if (entry.status === 'cancelled') return t('workspace.taskAgentSpace.status_INTERRUPTED')
+    return entry.status || '—'
+  }
+  if (entry.kind === 'sub_agent') {
+    const key = `workspace.taskAgentSpace.child_${entry.status}`
+    return te(key) ? t(key) : (entry.status || '—')
+  }
+  if (entry.kind === 'memory_compact_completed') return entry.compaction_failed ? tr('compaction_failed') : tr('completed')
+  if (entry.kind === 'memory_compact_started') return tr('compaction_started')
+  if (entry.kind === 'context_compaction_failed') return tr('compaction_failed')
+  if (entry.kind === 'run_cancelled') return t('workspace.taskAgentSpace.status_INTERRUPTED')
+  if (entry.kind === 'error' || entry.kind === 'model_failure') return t('workspace.taskAgentSpace.status_FAILED')
+  if (entry.status) {
+    const statusKey = `workspace.taskAgentSpace.status_${String(entry.status).toUpperCase()}`
+    if (te(statusKey)) return t(statusKey)
+    return String(entry.status)
+  }
+  return entry.kind ? String(entry.kind).replaceAll('_', ' ') : '—'
+}
+
+const taskStatusLabel = status => {
+  if (!status) return '—'
+  const key = `workspace.taskAgentSpace.status_${status}`
+  return te(key) ? t(key) : status
+}
+
+const entryDanger = entry => {
+  if (!entry) return false
+  if (entry.isFailed || entry.severity === 'danger') return true
+  if (['error', 'model_failure', 'context_compaction_failed', 'run_cancelled'].includes(entry.kind)) return true
+  if (entry.kind === 'memory_compact_completed' && entry.compaction_failed) return true
+  return ['error', 'failed', 'cancelled', 'unknown'].includes(String(entry.status || '').toLowerCase())
+}
+
+const eventTitle = entry => {
+  if (!entry) return '—'
+  if (entry.kind === 'tool') return toolLabel(entry)
+  if (entry.kind === 'sub_agent') return `${t('workspace.taskAgentSpace.sub_agent')} · ${entry.child_session_id || ''}`.replace(/ · $/, '')
+  if (entry.kind === 'memory_compact_completed') return entry.compaction_failed ? tr('compaction_failed') : tr('compaction')
+  if (entry.kind === 'memory_compact_started') return tr('compaction_started')
+  if (entry.kind === 'context_compaction_failed') return tr('compaction_failed')
+  if (entry.kind === 'run_cancelled') return t('workspace.taskAgentSpace.status_INTERRUPTED')
+  if (entry.kind === 'error' || entry.kind === 'model_failure') {
+    const category = entry.model_failure?.category || entry.modelFailure?.category
+    if (category) {
+      const titleKey = `workspace.taskAgentSpace.model_error_${category}_title`
+      if (te(titleKey)) return t(titleKey)
+      return `${t('workspace.taskAgentSpace.status_FAILED')} · ${category}`
+    }
+    return t('workspace.taskAgentSpace.status_FAILED')
+  }
+  if (entry.kind === 'model_success') return entry.operation || tr('requests')
+  if (entry.kind === 'reasoning') return t('workspace.taskAgentSpace.ai_reasoning_timeline')
+  if (entry.kind === 'assistant') return t('workspace.taskAgentSpace.task_insight_filter_message')
+  if (entry.kind === 'question') return tr('question')
+  return String(entry.kind || '').replaceAll('_', ' ')
+}
+
+const noteworthyTitle = item => {
+  if (item.category === 'tool') return toolLabel(item)
+  if (item.category === 'compaction') return item.severity === 'danger' ? tr('compaction_failed') : tr('compaction')
+  if (item.category === 'sub_agent') return `${t('workspace.taskAgentSpace.sub_agent')} · ${item.childSessionId || ''}`.replace(/ · $/, '')
+  return eventTitle(item.entry || item)
+}
+
+const noteworthySubtitle = item => {
+  const parts = []
+  if (item.created_at) parts.push(formatStamp(item.created_at))
+  if (item.cycle != null) parts.push(tr('cycle_number', { cycle: item.cycle }))
+  if (item.category === 'tool') {
+    parts.push(statusLabel(item.entry))
+    if (item.errorCode) parts.push(item.errorCode)
+    if (item.summary) parts.push(item.summary)
+  } else if (item.category === 'error') {
+    if (item.modelFailure?.http_status) parts.push(`HTTP ${item.modelFailure.http_status}`)
+    if (item.errorCode) parts.push(item.errorCode)
+    if (item.text) parts.push(item.text.slice(0, 120))
+  } else if (item.category === 'sub_agent') {
+    parts.push(statusLabel(item.entry))
+    if (item.text) parts.push(item.text.slice(0, 120))
+  } else if (item.category === 'compaction') {
+    parts.push(item.severity === 'danger' ? tr('compaction_failed') : tr('completed'))
+  }
+  return parts.filter(Boolean).join(' · ')
+}
+
+// Explorer selection (per-request if available, otherwise per-cycle).
+const explorerItems = computed(() => (
+  summary.value.hasPerRequestSeries ? summary.value.modelRequests : summary.value.cycleRows
+))
+
+const filteredExplorerItems = computed(() => {
+  const query = sidebarSearch.value.trim().toLowerCase()
+  if (!query) return explorerItems.value
+  if (summary.value.hasPerRequestSeries) {
+    return explorerItems.value.filter(row => (
+      `#${row.seq} ${row.operation || ''} ${row.cycle ?? ''} ${row.error_code || ''}`.toLowerCase().includes(query)
+    ))
+  }
+  return explorerItems.value.filter(row => {
+    const toolNames = row.entries.filter(item => item.kind === 'tool').map(item => `${toolLabel(item)} ${item.tool_name || ''}`).join(' ')
+    return `${row.cycle} ${tr('cycle_number', { cycle: row.cycle })} ${toolNames}`.toLowerCase().includes(query)
+  })
+})
+
+watch(explorerItems, rows => {
+  if (!rows.length) {
+    selectedKey.value = ''
+    return
+  }
+  if (!rows.some(row => row.id === selectedKey.value)) {
+    selectedKey.value = rows.at(-1).id
+  }
+}, { immediate: true })
+
+const selectedExplorerIndex = computed(() => explorerItems.value.findIndex(row => row.id === selectedKey.value))
+const selectedExplorerItem = computed(() => (
+  selectedExplorerIndex.value >= 0 ? explorerItems.value[selectedExplorerIndex.value] : explorerItems.value.at(-1) || null
+))
+
+const stepExplorer = delta => {
+  const next = selectedExplorerIndex.value + delta
+  if (next >= 0 && next < explorerItems.value.length) {
+    selectedKey.value = explorerItems.value[next].id
+  }
+}
+
+const hasCycleDurationData = computed(() => summary.value.cycleRows.some(row => row.toolDurationMs !== null))
+
+watch(hasCycleDurationData, hasData => {
+  if (!hasData && cycleChartMode.value === 'duration') cycleChartMode.value = 'activity'
+})
+
+// ECharts option for Overview Trend Chart (Per-Request Token Trend OR Per-Cycle Execution Activity).
+const trendOption = computed(() => {
+  const mutedColor = token.value.colorTextSecondary || '#82909a'
+  const lineColor = token.value.colorBorderSecondary || '#e4e8eb'
+  const accentColor = token.value.colorPrimary || '#469ab5'
+
+  if (summary.value.hasPerRequestSeries) {
+    const rows = summary.value.modelRequests
+    const isDelta = trendMode.value === 'delta'
+    const selectedIndex = rows.findIndex(row => row.id === selectedKey.value)
+    const threshold = summary.value.context.compactionThreshold
+    const series = isDelta
+      ? [{
+          id: 'request-delta',
+          name: tr('trend_delta'),
+          type: 'bar',
+          barMaxWidth: 30,
+          data: rows.map(row => ({
+            value: row.delta,
+            itemStyle: {
+              color: row.delta != null && row.delta < 0
+                ? INSPECTOR_CONTEXT_COLORS.modelDeltaNegative
+                : INSPECTOR_CONTEXT_COLORS.modelDeltaPositive,
+              opacity: row.id === selectedKey.value ? 1 : 0.72,
+            },
+          })),
+        }]
+      : [{
+          id: 'request-input',
+          name: tr('input_tokens'),
+          type: 'bar',
+          barMaxWidth: 30,
+          data: rows.map(row => ({
+            value: row.inputTokens,
+            itemStyle: {
+              color: row.failed ? INSPECTOR_CONTEXT_COLORS.toolError : INSPECTOR_CONTEXT_COLORS.modelInput,
+              opacity: row.id === selectedKey.value ? 1 : 0.72,
+            },
+          })),
+        }]
+
+    const markLines = []
+    if (selectedIndex >= 0) {
+      markLines.push({
+        xAxis: selectedIndex,
+        lineStyle: { color: accentColor, type: 'solid' },
+        label: { formatter: `#${rows[selectedIndex].seq}`, color: accentColor, position: 'end', fontSize: 10 },
+      })
+    }
+    if (!isDelta && threshold) {
+      markLines.push({
+        yAxis: threshold,
+        lineStyle: { color: INSPECTOR_CONTEXT_COLORS.summary, type: 'dashed' },
+        label: { formatter: `${tr('compaction_threshold')} ${formatCompact(threshold)}`, position: 'insideEndTop', color: INSPECTOR_CONTEXT_COLORS.summary, fontSize: 10 },
+      })
+    }
+    if (markLines.length) series[0].markLine = { z: 1, symbol: 'none', data: markLines }
+
+    return {
+      animation: false,
+      textStyle: { fontFamily: 'inherit' },
+      grid: { left: 48, right: 16, top: 28, bottom: 32 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: '#25282b',
+        borderWidth: 0,
+        textStyle: { color: '#fff', fontSize: 11 },
+        formatter: params => {
+          const idx = params?.[0]?.dataIndex
+          const row = rows[idx]
+          if (!row) return ''
+          return `<div style="min-width:170px">
+            <div style="font-weight:600;margin-bottom:6px">#${row.seq} · ${escapeHtml(row.operation || tr('requests'))}</div>
+            <div>${escapeHtml(tr('input_tokens'))}: <b>${formatCount(row.inputTokens)}</b></div>
+            <div>${escapeHtml(tr('output_tokens'))}: <b>${formatCount(row.outputTokens)}</b></div>
+            ${row.cacheReadTokens != null ? `<div>${escapeHtml(tr('cache_tokens'))}: <b>${formatCount(row.cacheReadTokens)}</b></div>` : ''}
+            ${row.delta != null ? `<div>${escapeHtml(tr('trend_delta'))}: <b>${formatSigned(row.delta)}</b></div>` : ''}
+          </div>`
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: rows.map(row => `#${row.seq}`),
+        axisLine: { lineStyle: { color: lineColor } },
+        axisLabel: { color: mutedColor, fontSize: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        splitLine: { lineStyle: { color: lineColor, opacity: 0.55 } },
+        axisLabel: { color: mutedColor, fontSize: 10, formatter: value => formatCompact(value) },
+      },
+      series,
+    }
+  }
+
+  // Per-cycle real execution activity chart (when desktop backend only provides aggregate token_usage).
+  const rows = summary.value.cycleRows
+  const selectedIndex = rows.findIndex(row => row.id === selectedKey.value)
+  const isDuration = cycleChartMode.value === 'duration' && hasCycleDurationData.value
+  const series = isDuration
+    ? [{
+        id: 'cycle-duration',
+        name: tr('series_tool_duration'),
+        type: 'bar',
+        barMaxWidth: 30,
+        data: rows.map(row => ({
+          value: row.toolDurationMs ?? 0,
+          itemStyle: {
+            color: row.errorCount > 0 ? INSPECTOR_CONTEXT_COLORS.toolError : INSPECTOR_CONTEXT_COLORS.tools,
+            opacity: row.id === selectedKey.value ? 1 : 0.72,
+          },
+        })),
+      }]
+    : [
+        {
+          id: 'cycle-tool-ok',
+          name: tr('series_tool_ok'),
+          type: 'bar',
+          stack: 'cycle',
+          barMaxWidth: 30,
+          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.toolSuccess },
+          data: rows.map(row => ({ value: row.toolSuccessCount + row.toolRunningCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
+        },
+        {
+          id: 'cycle-error',
+          name: tr('series_tool_error'),
+          type: 'bar',
+          stack: 'cycle',
+          barMaxWidth: 30,
+          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.toolError },
+          data: rows.map(row => ({ value: row.errorCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.8 } })),
+        },
+        {
+          id: 'cycle-sub-agent',
+          name: tr('series_sub_agent'),
+          type: 'bar',
+          stack: 'cycle',
+          barMaxWidth: 30,
+          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.subAgent },
+          data: rows.map(row => ({ value: row.subAgentCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
+        },
+        {
+          id: 'cycle-compaction',
+          name: tr('series_compaction'),
+          type: 'bar',
+          stack: 'cycle',
+          barMaxWidth: 30,
+          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.compaction },
+          data: rows.map(row => ({ value: row.compactionCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
+        },
+      ]
+
+  if (selectedIndex >= 0 && series[0]) {
+    series[0].markLine = {
+      z: 1,
+      symbol: 'none',
+      data: [{
+        xAxis: selectedIndex,
+        lineStyle: { color: accentColor, type: 'solid' },
+        label: { formatter: tr('cycle_number', { cycle: rows[selectedIndex].cycle }), color: accentColor, position: 'end', fontSize: 10 },
+      }],
+    }
+  }
+
+  return {
+    animation: false,
+    textStyle: { fontFamily: 'inherit' },
+    grid: { left: 44, right: 16, top: 28, bottom: 32 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: '#25282b',
+      borderWidth: 0,
+      textStyle: { color: '#fff', fontSize: 11 },
+      formatter: params => {
+        const idx = params?.[0]?.dataIndex
+        const row = rows[idx]
+        if (!row) return ''
+        return `<div style="min-width:170px">
+          <div style="font-weight:600;margin-bottom:6px">${escapeHtml(tr('cycle_number', { cycle: row.cycle }))} · ${escapeHtml(formatClock(row.startedAt))}</div>
+          <div>${escapeHtml(tr('tool_count'))}: <b>${row.toolCount}</b> (${escapeHtml(tr('series_tool_ok'))} ${row.toolSuccessCount})</div>
+          ${row.errorCount ? `<div>${escapeHtml(tr('series_tool_error'))}: <b>${row.errorCount}</b></div>` : ''}
+          ${row.subAgentCount ? `<div>${escapeHtml(tr('series_sub_agent'))}: <b>${row.subAgentCount}</b></div>` : ''}
+          ${row.compactionCount ? `<div>${escapeHtml(tr('series_compaction'))}: <b>${row.compactionCount}</b></div>` : ''}
+          ${row.toolDurationMs != null ? `<div>${escapeHtml(tr('series_tool_duration'))}: <b>${escapeHtml(formatDuration(row.toolDurationMs))}</b></div>` : ''}
+        </div>`
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map(row => `#${row.cycle}`),
+      axisLine: { lineStyle: { color: lineColor } },
+      axisLabel: { color: mutedColor, fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: isDuration ? undefined : 1,
+      splitLine: { lineStyle: { color: lineColor, opacity: 0.55 } },
+      axisLabel: {
+        color: mutedColor,
+        fontSize: 10,
+        formatter: value => (isDuration ? formatDuration(value) : String(value)),
+      },
+    },
+    series,
+  }
+})
+
+const onTrendClick = event => {
+  if (event?.componentType !== 'series') return
+  const row = explorerItems.value[event.dataIndex]
+  if (row) selectedKey.value = row.id
+}
+
+// ECharts Donut option for Context Composition (real task_context estimates.parts).
+const compositionOption = computed(() => {
+  const ctx = summary.value.context
+  if (!ctx.hasComposition) return null
+  return {
+    animation: false,
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: '#25282b',
+      borderWidth: 0,
+      textStyle: { color: '#fff', fontSize: 11 },
+      formatter: params => {
+        const part = ctx.parts[params.dataIndex]
+        if (!part) return ''
+        return `<div><strong>${escapeHtml(tr(`part_${part.key}`))}</strong><div>${formatCount(part.value)} tokens · ${formatPercent(part.share)}</div></div>`
+      },
+    },
+    series: [{
+      type: 'pie',
+      stillShowZeroSum: false,
+      radius: ['62%', '82%'],
+      center: ['50%', '50%'],
+      label: { show: false },
+      emphasis: { scaleSize: 4 },
+      data: ctx.parts.map(part => ({
+        name: tr(`part_${part.key}`),
+        value: part.value,
+        itemStyle: { color: part.color },
+      })),
+    }],
+    graphic: [
+      {
+        type: 'text',
+        left: 'center',
+        top: '39%',
+        silent: true,
+        style: {
+          text: formatCompact(ctx.compositionTotal),
+          fill: token.value.colorText || '#262626',
+          fontSize: 17,
+          fontWeight: 600,
+        },
+      },
+      {
+        type: 'text',
+        left: 'center',
+        top: '58%',
+        silent: true,
+        style: {
+          text: tr('estimated'),
+          fill: token.value.colorTextSecondary || '#82909a',
+          fontSize: 10,
+        },
+      },
+    ],
+  }
+})
+
+// Timeline filtering & event inspection.
+const eventFilterOptions = computed(() => [
+  { value: 'all', label: tr('filter_all') },
+  { value: 'tool', label: tr('filter_tool') },
+  { value: 'context', label: tr('filter_context') },
+  { value: 'agent', label: tr('filter_agent') },
+  { value: 'error', label: tr('filter_error') },
+  { value: 'message', label: tr('filter_message') },
+])
+
+const matchesEventFilter = (entry, filter) => {
+  if (filter === 'all') return true
+  if (filter === 'tool') return entry.kind === 'tool' || entry.kind === 'approval_requested' || entry.kind === 'approval_resolved'
+  if (filter === 'context') return ['memory_compact_started', 'memory_compact_completed', 'context_compaction_failed'].includes(entry.kind)
+  if (filter === 'agent') return entry.kind === 'sub_agent'
+  if (filter === 'error') return entryDanger(entry)
+  if (filter === 'message') return ['assistant', 'reasoning', 'question', 'user'].includes(entry.kind)
+  return true
+}
+
+const filteredTimeline = computed(() => {
+  const query = eventSearch.value.trim().toLowerCase()
+  return summary.value.timeline.filter(entry => {
+    if (cycleFilter.value !== null && entry.cycle !== cycleFilter.value) return false
+    if (!matchesEventFilter(entry, eventFilter.value)) return false
+    if (!query) return true
+    const haystack = [
+      eventTitle(entry),
+      entry.kind,
+      entry.tool_name,
+      entry.display_name,
+      entry.error_code,
+      entry.status,
+      entry.text,
+      entry.child_session_id,
+    ].filter(Boolean).join(' ').toLowerCase()
+    return haystack.includes(query)
+  })
+})
+
+const inspectCycleInTimeline = cycle => {
+  cycleFilter.value = cycle
+  eventFilter.value = 'all'
+  eventSearch.value = ''
+  selectedEvent.value = null
+  activeTab.value = 'timeline'
+}
+
+const focusNoteworthy = item => {
+  if (item.category === 'tool' && item.entry) {
+    selectedEvent.value = item.entry
+    cycleFilter.value = item.cycle
+    eventFilter.value = 'all'
+    eventSearch.value = ''
+    activeTab.value = 'timeline'
+    return
+  }
+  if (item.category === 'sub_agent' && item.entry) {
+    selectedAgentId.value = item.childSessionId || ''
+    activeTab.value = 'agents'
+    return
+  }
+  selectedEvent.value = item.entry || null
+  cycleFilter.value = null
+  eventFilter.value = 'all'
+  eventSearch.value = ''
+  activeTab.value = 'timeline'
+}
+
+const selectedAgentLane = computed(() => (
+  summary.value.agentLanes.find(lane => lane.id === selectedAgentId.value)
+  || summary.value.agentLanes.find(lane => !lane.isParent)
+  || summary.value.agentLanes[0]
+  || null
+))
+
+const toolBreakdownColors = ['#469ab5', '#6aab9c', '#8c80ac', '#d1a456', '#bd8693', '#647587']
+
+// Context fetching with stale-response & unmount protection.
+let alive = true
+let contextSeq = 0
+
 const loadContext = async () => {
-  if (!props.task?.tid || contextLoading.value) return
+  const tid = props.task?.tid
+  if (!alive || !tid || !canLoadContext.value) return false
+  const seq = ++contextSeq
   contextLoading.value = true
   try {
-    const response = await taskAgentAPI('task_context', { task_id: props.task.tid })
-    if (response?.status === 200) contextData.value = response.data
-  } finally { contextLoading.value = false }
+    const response = await taskAgentAPI('task_context', { task_id: tid })
+    if (!alive || seq !== contextSeq || props.task?.tid !== tid) return false
+    if (response?.status === 200 && response?.data?.context) {
+      contextPayload.value = response.data
+      contextError.value = false
+      readAt.value = new Date().toISOString()
+      return true
+    }
+    contextError.value = true
+    return false
+  } catch {
+    if (alive && seq === contextSeq && props.task?.tid === tid) {
+      contextError.value = true
+    }
+    return false
+  } finally {
+    if (alive && seq === contextSeq) {
+      contextLoading.value = false
+    }
+  }
 }
-watch(activeTab, tab => { if (tab === 'context' || tab === 'overview') void loadContext() })
-watch(() => props.task?.tid, () => { contextData.value = null; if (activeTab.value === 'context' || activeTab.value === 'overview') void loadContext() })
+
+const refreshAll = () => {
+  emit('refresh')
+  readAt.value = new Date().toISOString()
+  if (canLoadContext.value) void loadContext()
+}
+
+watch(() => props.task?.tid, () => {
+  contextSeq++
+  contextPayload.value = null
+  contextError.value = false
+  contextLoading.value = false
+  selectedKey.value = ''
+  selectedEvent.value = null
+  cycleFilter.value = null
+  eventFilter.value = 'all'
+  eventSearch.value = ''
+  sidebarSearch.value = ''
+  selectedAgentId.value = ''
+  readAt.value = new Date().toISOString()
+  if (props.active && canLoadContext.value) void loadContext()
+}, { immediate: true })
+
+watch(() => props.active, isActive => {
+  if (isActive && canLoadContext.value && !contextPayload.value && !contextLoading.value) {
+    void loadContext()
+  }
+})
+
+watch(() => [props.detail?.token_usage?.reported_calls, props.task?.status], () => {
+  readAt.value = new Date().toISOString()
+  if (props.active && canLoadContext.value && !contextLoading.value) {
+    const liveCalls = contextPayload.value?.token_usage?.reported_calls ?? -1
+    const nextCalls = props.detail?.token_usage?.reported_calls ?? 0
+    if (!contextPayload.value || nextCalls > liveCalls) {
+      void loadContext()
+    }
+  }
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  contextSeq++
+})
+
+defineExpose({
+  activeTab,
+  summary,
+  contextPayload,
+  contextLoading,
+  contextError,
+  trendMode,
+  cycleChartMode,
+  selectedKey,
+  eventFilter,
+  cycleFilter,
+  loadContext,
+  refreshAll,
+})
 </script>
 
 <template>
-  <section class="task-inspector" aria-live="polite">
-    <header class="inspector-header"><div class="inspector-title"><RadarThree /><div><h2>{{ t('workspace.taskAgentSpace.task_insight_title') }}</h2><p>{{ task?.title || t('workspace.taskAgentSpace.task_insight') }}</p></div></div><div class="inspector-actions"><IconButton size="small" :text="t('workspace.taskAgentSpace.task_insight_refresh')" :aria-label="t('workspace.taskAgentSpace.task_insight_refresh')" @click="emit('refresh')"><template #icon><Refresh /></template></IconButton></div></header>
-    <nav class="inspector-tabs" :aria-label="t('workspace.taskAgentSpace.task_insight')"><button v-for="tab in tabs" :key="tab" type="button" :class="{ active: activeTab === tab }" :aria-current="activeTab === tab ? 'page' : undefined" @click="activeTab = tab">{{ t('workspace.taskAgentSpace.task_insight_' + tab) }}</button></nav>
-    <main class="inspector-body">
-      <section v-if="activeTab === 'overview'" class="inspector-section">
-        <div class="inspector-metrics"><div><span>{{ t('workspace.taskAgentSpace.task_insight_duration') }}</span><strong>{{ duration }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_wall_clock') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_requests') }}</span><strong>{{ number(requests.length) }}</strong><small>{{ number(cycles) }} {{ t('workspace.taskAgentSpace.task_insight_cycles') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_family_input') }}</span><strong>{{ compact(usage.input_tokens) }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_family_usage') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_latest_context') }}</span><strong>{{ compact(contextTotal ?? usage.latest_input_tokens) }}</strong><small>{{ contextWindow ? `/ ${compact(contextWindow)}` : t('workspace.taskAgentSpace.task_insight_estimated') }}</small></div></div>
-        <div class="inspector-facts"><span>{{ t('workspace.taskAgentSpace.task_insight_cycles') }} <b>{{ number(cycles) }}</b></span><span>{{ t('workspace.taskAgentSpace.task_insight_tool_count') }} <b>{{ number(tools.length) }}</b></span><span>{{ t('workspace.taskAgentSpace.task_insight_subtask_count') }} <b>{{ number(subtasks.length) }}</b></span><span>{{ t('workspace.taskAgentSpace.task_insight_failure_count') }} <b :class="{ danger: failures.length }">{{ number(failures.length) }}</b></span></div>
-        <div class="inspector-grid"><section class="inspector-card"><div class="card-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_request_trend') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_request_trend_hint') }}</p></div><span>{{ number(requests.length) }}</span></div><div v-if="requestTrend.length" class="request-chart" aria-hidden="true"><div v-for="row in requestTrend" :key="row.id" class="request-bar" :class="row.status" :style="{ height: `${Math.max(8, row.value / maxRequestInput * 100)}%` }" /></div><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.task_insight_no_data') }}</p><div v-if="latestRequest" class="request-latest"><strong>#{{ requests.length }}</strong><span>{{ latestRequest.operation || latestRequest.kind.replaceAll('_', ' ') }}</span><time>{{ stamp(latestRequest.created_at) }}</time></div></section><section class="inspector-card"><div class="card-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_context_composition') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_context_composition_hint') }}</p></div><RadarThree /></div><div class="context-meter"><span :style="{ width: `${contextRatio}%` }" /></div><div class="context-facts"><span>{{ compact(contextTotal) }} tokens</span><span>{{ contextWindow ? `${compact(contextWindow)} ${t('workspace.taskAgentSpace.task_insight_context_window')}` : t('workspace.taskAgentSpace.task_insight_unavailable') }}</span></div><p v-if="compaction" class="inspector-note">{{ t('workspace.taskAgentSpace.task_insight_compaction') }} · {{ compaction.status || t('workspace.taskAgentSpace.task_insight_completed') }}</p></section></div>
-        <section class="inspector-card"><div class="card-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_token_usage') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_token_usage_hint') }}</p></div><span class="card-total">{{ compact((usage.input_tokens || 0) + (usage.output_tokens || 0)) }}</span></div><dl class="usage-grid"><div><dt>{{ t('workspace.taskAgentSpace.task_insight_input_tokens') }}</dt><dd>{{ number(usage.input_tokens) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.task_insight_output_tokens') }}</dt><dd>{{ number(usage.output_tokens) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.task_insight_reasoning_tokens') }}</dt><dd>{{ number(usage.reasoning_tokens) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.task_insight_cache_tokens') }}</dt><dd>{{ number(usage.cache_read_tokens) }}</dd></div></dl></section>
-        <section class="inspector-card"><div class="card-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_noteworthy') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_noteworthy_hint') }}</p></div></div><div v-if="noteworthy.length" class="event-list"><article v-for="entry in noteworthy" :key="entry.id" class="event-row"><Caution v-if="statusClass(entry) === 'danger'" class="danger" /><CheckOne v-else /><div><strong>{{ entry.kind.replaceAll('_', ' ') }}</strong><p>{{ entry.text || statusText(entry) }}</p></div><time>{{ stamp(entry.created_at) }}</time></article></div><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.task_insight_no_data') }}</p></section>
+  <section class="task-inspector" aria-live="polite" data-test="task-inspector">
+    <header class="inspector-header">
+      <div class="inspector-mark" aria-hidden="true"><RadarThree :size="20" /></div>
+      <div class="inspector-heading-main">
+        <h2>{{ tr('title') }}</h2>
+        <p :title="task?.title">{{ task?.title || tr('subtitle') }}</p>
+      </div>
+      <div class="inspector-header-actions">
+        <IconButton size="small" :text="tr('data_info')" :aria-label="tr('data_info')" @click="infoOpen = true">
+          <template #icon><Info :size="16" /></template>
+        </IconButton>
+        <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="refreshAll">
+          <template #icon><Refresh :size="16" /></template>
+        </IconButton>
+      </div>
+    </header>
+
+    <nav class="inspector-nav" :aria-label="tr('title')">
+      <button
+        v-for="item in navs"
+        :key="item.id"
+        type="button"
+        :class="{ selected: activeTab === item.id }"
+        :aria-current="activeTab === item.id ? 'page' : undefined"
+        :data-inspector-view="item.id"
+        @click="activeTab = item.id"
+      >
+        <component :is="item.icon" :size="15" />
+        <span>{{ tr(item.id) }}</span>
+      </button>
+      <span class="inspector-read-time">{{ tr('read_at', { time: formatClock(readAt) }) }}</span>
+    </nav>
+
+    <main class="inspector-content">
+      <!-- OVERVIEW -->
+      <section v-if="activeTab === 'overview'" class="inspector-section" :aria-label="tr('overview')">
+        <div class="inspector-metrics">
+          <div>
+            <span>{{ tr('duration') }}</span>
+            <strong class="mono">{{ formatDuration(summary.timing.wallMs) }}</strong>
+            <small>{{ tr('wall_clock_detail') }}</small>
+          </div>
+          <div>
+            <span>{{ tr('requests') }}</span>
+            <strong class="mono">{{ formatCount(summary.requestCount) }}</strong>
+            <small>
+              {{ formatCount(summary.cycleCount) }} {{ tr('cycles') }}
+              <template v-if="summary.usage.cacheMissingCalls > 0"> · {{ t('workspace.taskAgentSpace.context_cache_partial') }}</template>
+            </small>
+          </div>
+          <div>
+            <span>{{ tr('cumulative_input') }}</span>
+            <strong class="mono">{{ formatCompact(summary.usage.inputTokens) }}</strong>
+            <small>
+              {{ tr('output_summary', { output: formatCompact(summary.usage.outputTokens) }) }}
+              <template v-if="summary.usage.cacheHitRate !== null"> · {{ tr('cache_hit_short', { rate: formatPercent(summary.usage.cacheHitRate) }) }}</template>
+            </small>
+          </div>
+          <div>
+            <span>{{ tr('latest_context') }}</span>
+            <strong class="mono">
+              {{ formatCompact(summary.context.latestTokens) }}
+              <small v-if="summary.context.window"> / {{ formatCompact(summary.context.window) }}</small>
+            </strong>
+            <small>
+              {{ summary.context.latestSource === 'estimate' ? tr('current_estimate_source') : summary.context.latestSource === 'last_request' ? tr('last_request_source') : tr('unavailable') }}
+              · {{ tr('compaction_count', { count: summary.context.completedCompactionCount }) }}
+            </small>
+          </div>
+        </div>
+
+        <div class="overview-facts">
+          <span>{{ tr('cycles') }} <b class="mono">{{ formatCount(summary.cycleCount) }}</b></span>
+          <span>{{ tr('tool_count') }} <b class="mono">{{ formatCount(summary.tools.length) }}</b></span>
+          <span>{{ tr('subtask_count') }} <b class="mono">{{ formatCount(summary.subtasks.length) }}</b></span>
+          <span>{{ tr('failure_count') }} <b class="mono" :class="{ danger: summary.failureCount > 0 }">{{ formatCount(summary.failureCount) }}</b></span>
+          <span v-if="summary.usage.totalTokens !== null">{{ tr('total_tokens') }} <b class="mono">{{ formatCompact(summary.usage.totalTokens) }}</b></span>
+        </div>
+
+        <div class="overview-explorer" :class="{ 'has-items': explorerItems.length > 0 }">
+          <aside v-if="explorerItems.length" class="overview-sidebar" :aria-label="tr(summary.hasPerRequestSeries ? 'select_request' : 'select_cycle')">
+            <div class="overview-sidebar-heading">
+              <strong>{{ tr(summary.hasPerRequestSeries ? 'select_request' : 'select_cycle') }}</strong>
+              <span class="mono">{{ formatCount(explorerItems.length) }}</span>
+            </div>
+            <a-input
+              v-model:value="sidebarSearch"
+              size="small"
+              allow-clear
+              class="overview-sidebar-search"
+              :placeholder="tr(summary.hasPerRequestSeries ? 'search_requests' : 'search_cycles')"
+              :aria-label="tr(summary.hasPerRequestSeries ? 'search_requests' : 'search_cycles')"
+            />
+            <div class="overview-sidebar-scroll">
+              <button
+                v-for="row in filteredExplorerItems"
+                :key="row.id"
+                type="button"
+                class="overview-sidebar-row"
+                :class="{ selected: selectedKey === row.id }"
+                :aria-current="selectedKey === row.id ? 'true' : undefined"
+                @click="selectedKey = row.id"
+              >
+                <template v-if="summary.hasPerRequestSeries">
+                  <span class="sidebar-row-top">
+                    <strong>#{{ row.seq }}</strong>
+                    <span class="mono" :class="{ danger: row.failed }">{{ formatCompact(row.inputTokens) }}</span>
+                  </span>
+                  <span class="sidebar-row-sub">{{ row.operation || tr('requests') }}</span>
+                  <span class="sidebar-row-meta">{{ formatClock(row.created_at) }}<template v-if="row.cycle != null"> · {{ tr('cycle_number', { cycle: row.cycle }) }}</template></span>
+                </template>
+                <template v-else>
+                  <span class="sidebar-row-top">
+                    <strong>{{ tr('cycle_number', { cycle: row.cycle }) }}</strong>
+                    <span class="mono" :class="{ danger: row.errorCount > 0 }">
+                      {{ row.toolCount }} {{ tr('tools') }}<template v-if="row.errorCount"> · !{{ row.errorCount }}</template>
+                    </span>
+                  </span>
+                  <span class="sidebar-row-meta">
+                    {{ formatClock(row.startedAt) }}
+                    <template v-if="row.toolDurationMs != null"> · {{ formatDuration(row.toolDurationMs) }}</template>
+                  </span>
+                </template>
+              </button>
+              <p v-if="!filteredExplorerItems.length" class="inspector-empty compact">{{ tr('no_matching_items') }}</p>
+            </div>
+          </aside>
+
+          <div class="overview-detail">
+            <!-- Trend chart -->
+            <div class="trend-block">
+              <div class="trend-heading">
+                <div>
+                  <h3>{{ summary.hasPerRequestSeries ? tr('request_trend') : tr('cycle_trend_title') }}</h3>
+                  <p>{{ summary.hasPerRequestSeries ? tr('request_trend_hint') : tr('cycle_trend_hint') }}</p>
+                </div>
+                <a-segmented
+                  v-if="summary.hasPerRequestSeries"
+                  v-model:value="trendMode"
+                  size="small"
+                  :options="[{ label: tr('trend_total'), value: 'total' }, { label: tr('trend_delta'), value: 'delta' }]"
+                />
+                <a-segmented
+                  v-else-if="explorerItems.length && hasCycleDurationData"
+                  v-model:value="cycleChartMode"
+                  size="small"
+                  :options="[{ label: tr('cycle_mode_activity'), value: 'activity' }, { label: tr('cycle_mode_duration'), value: 'duration' }]"
+                />
+              </div>
+
+              <template v-if="explorerItems.length">
+                <VChart
+                  v-if="active"
+                  class="inspector-chart"
+                  :option="trendOption"
+                  autoresize
+                  @click="onTrendClick"
+                />
+                <div v-if="!summary.hasPerRequestSeries && cycleChartMode === 'activity'" class="inspector-legend">
+                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.toolSuccess }"></i>{{ tr('series_tool_ok') }}</span>
+                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.toolError }"></i>{{ tr('series_tool_error') }}</span>
+                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.subAgent }"></i>{{ tr('series_sub_agent') }}</span>
+                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.compaction }"></i>{{ tr('series_compaction') }}</span>
+                </div>
+                <div v-if="!summary.hasPerRequestSeries" class="inspector-notice">
+                  <Info :size="15" />
+                  <span>{{ tr('per_request_unavailable', { calls: formatCount(summary.requestCount ?? 0) }) }}</span>
+                </div>
+              </template>
+              <div v-else class="inspector-notice">
+                <Info :size="15" />
+                <span>{{ tr('per_request_unavailable_no_calls') }}</span>
+              </div>
+            </div>
+
+            <!-- Selected item strip -->
+            <div v-if="selectedExplorerItem" class="selected-strip" role="status">
+              <template v-if="summary.hasPerRequestSeries">
+                <strong>#{{ selectedExplorerItem.seq }}</strong>
+                <span>{{ selectedExplorerItem.operation || tr('requests') }}</span>
+                <span class="mono">{{ formatClock(selectedExplorerItem.created_at) }}</span>
+                <span>{{ tr('input_tokens') }} <b class="mono">{{ formatCompact(selectedExplorerItem.inputTokens) }}</b></span>
+              </template>
+              <template v-else>
+                <strong>{{ tr('cycle_number', { cycle: selectedExplorerItem.cycle }) }}</strong>
+                <span class="mono">{{ formatClock(selectedExplorerItem.startedAt) }}</span>
+                <span>{{ tr('tool_count') }} <b class="mono">{{ selectedExplorerItem.toolCount }}</b></span>
+                <span v-if="selectedExplorerItem.errorCount" class="danger">{{ tr('failure_count') }} <b class="mono">{{ selectedExplorerItem.errorCount }}</b></span>
+                <span v-if="selectedExplorerItem.toolDurationMs != null" class="mono">{{ formatDuration(selectedExplorerItem.toolDurationMs) }}</span>
+              </template>
+              <div class="stepper">
+                <IconButton size="small" :disabled="selectedExplorerIndex <= 0" :text="tr('previous_item')" :aria-label="tr('previous_item')" @click="stepExplorer(-1)">
+                  <template #icon><Left :size="14" /></template>
+                </IconButton>
+                <IconButton size="small" :disabled="selectedExplorerIndex < 0 || selectedExplorerIndex >= explorerItems.length - 1" :text="tr('next_item')" :aria-label="tr('next_item')" @click="stepExplorer(1)">
+                  <template #icon><Right :size="14" /></template>
+                </IconButton>
+              </div>
+              <button
+                type="button"
+                class="strip-link"
+                @click="summary.hasPerRequestSeries ? (activeTab = 'context') : inspectCycleInTimeline(selectedExplorerItem.cycle)"
+              >
+                <span>{{ summary.hasPerRequestSeries ? tr('inspect_context') : tr('view_cycle_events') }}</span>
+                <Right :size="13" />
+              </button>
+            </div>
+
+            <!-- Overview 2-column grid: Context Composition + Noteworthy Events -->
+            <div class="inspector-overview-grid">
+              <section class="overview-column">
+                <div class="inspector-section-title">
+                  <h3>{{ tr('context_composition') }}</h3>
+                  <span>{{ summary.context.hasComposition ? tr('estimated') : tr('last_request_source') }}</span>
+                </div>
+
+                <div v-if="summary.context.hasComposition" class="composition-detail">
+                  <VChart
+                    v-if="active && compositionOption"
+                    class="composition-donut"
+                    :option="compositionOption"
+                    autoresize
+                    @click="activeTab = 'context'"
+                  />
+                  <div class="composition-parts">
+                    <button
+                      v-for="part in summary.context.parts"
+                      :key="part.key"
+                      type="button"
+                      class="composition-part"
+                      @click="activeTab = 'context'"
+                    >
+                      <span><i :style="{ background: part.color }"></i>{{ tr(`part_${part.key}`) }}</span>
+                      <span class="mono">{{ formatCount(part.value) }}</span>
+                      <small class="mono">{{ formatPercent(part.share) }}</small>
+                    </button>
+                  </div>
+                </div>
+                <div v-else class="context-fallback">
+                  <div class="context-meter">
+                    <span :style="{ width: `${summary.context.clampedPercent ?? 0}%` }" />
+                  </div>
+                  <div class="context-facts">
+                    <span class="mono">{{ formatCompact(summary.context.latestTokens) }} tokens</span>
+                    <span class="mono">
+                      <template v-if="summary.context.window">
+                        {{ formatCompact(summary.context.window) }} {{ tr('context_window') }}
+                        <template v-if="summary.context.usageRatio !== null"> · {{ formatPercent(summary.context.usageRatio) }}</template>
+                      </template>
+                      <template v-else>{{ tr('unavailable') }}</template>
+                    </span>
+                  </div>
+                  <p v-if="contextNoticeKey" class="inspector-description">
+                    {{ tr(contextNoticeKey) }}
+                    <button v-if="contextError" type="button" class="inline-retry" @click="loadContext">{{ tr('retry') }}</button>
+                  </p>
+                </div>
+
+                <div v-if="summary.context.hasComposition && summary.context.window" class="context-window-bar">
+                  <div class="context-meter"><span :style="{ width: `${summary.context.clampedPercent ?? 0}%` }" /></div>
+                  <div class="context-facts">
+                    <span class="mono">{{ formatCompact(summary.context.latestTokens) }} / {{ formatCompact(summary.context.window) }}</span>
+                    <span class="mono">{{ formatPercent(summary.context.usageRatio) }}</span>
+                  </div>
+                </div>
+
+                <!-- Token Usage Facts -->
+                <div class="inspector-section-title sub-heading">
+                  <h3>{{ tr('token_usage') }}</h3>
+                  <span class="mono">{{ formatCompact(summary.usage.totalTokens) }}</span>
+                </div>
+                <dl class="inspector-facts">
+                  <div><dt>{{ tr('input_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.inputTokens) }}</dd></div>
+                  <div><dt>{{ tr('output_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.outputTokens) }}</dd></div>
+                  <div><dt>{{ tr('reasoning_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.reasoningTokens) }}</dd></div>
+                  <div><dt>{{ tr('cache_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.cacheReadTokens) }}</dd></div>
+                  <div><dt>{{ tr('cache_hit_rate') }}</dt><dd class="mono">{{ formatPercent(summary.usage.cacheHitRate) }}</dd></div>
+                </dl>
+              </section>
+
+              <section class="overview-column">
+                <div class="inspector-section-title">
+                  <h3>{{ tr('noteworthy') }}</h3>
+                  <span class="mono">{{ tr('loaded_count', { count: summary.noteworthy.length }) }}</span>
+                </div>
+                <div v-if="summary.noteworthy.length" class="noteworthy-list">
+                  <button
+                    v-for="item in summary.noteworthy.slice(0, 12)"
+                    :key="item.id"
+                    type="button"
+                    class="noteworthy-event"
+                    :data-noteworthy="item.category"
+                    @click="focusNoteworthy(item)"
+                  >
+                    <Caution v-if="item.severity === 'danger'" :size="15" class="danger" />
+                    <CheckOne v-else :size="15" />
+                    <span>
+                      <strong>{{ noteworthyTitle(item) }}</strong>
+                      <small>{{ noteworthySubtitle(item) }}</small>
+                    </span>
+                    <Right :size="13" />
+                  </button>
+                </div>
+                <p v-else class="inspector-empty">{{ tr('no_noteworthy') }}</p>
+              </section>
+            </div>
+          </div>
+        </div>
       </section>
-      <section v-else-if="activeTab === 'timeline'" class="inspector-section"><div class="section-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_timeline') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_timeline_hint') }}</p></div><span>{{ number(entries.length) }}</span></div><div v-if="entries.length" class="event-list ledger"><article v-for="entry in entries" :key="entry.id" class="event-row"><LoadingFour v-if="['pending', 'running'].includes(String(entry.status || '').toLowerCase())" spin /><Caution v-else-if="statusClass(entry) === 'danger'" class="danger" /><Tool v-else-if="entry.kind === 'tool'" /><Robot v-else-if="entry.kind === 'sub_agent'" /><CheckOne v-else /><div><strong>{{ entry.display_name || entry.tool_name || entry.kind.replaceAll('_', ' ') }}</strong><p>{{ entry.text || statusText(entry) }}</p></div><time>{{ stamp(entry.created_at) }}</time></article></div><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.task_insight_no_data') }}</p></section>
-      <section v-else-if="activeTab === 'context'" class="inspector-section"><div class="section-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_context') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_context_hint') }}</p></div><IconButton size="small" :text="t('workspace.taskAgentSpace.task_insight_refresh')" :aria-label="t('workspace.taskAgentSpace.task_insight_refresh')" @click="loadContext"><template #icon><Refresh /></template></IconButton></div><div class="inspector-card context-card"><LoadingFour v-if="contextLoading" spin /><template v-else-if="contextData?.context"><div class="context-large-number">{{ compact(contextTotal) }} <small>tokens</small></div><div class="context-meter"><span :style="{ width: `${contextRatio}%` }" /></div><dl class="context-detail"><div><dt>{{ t('workspace.taskAgentSpace.task_insight_context_window') }}</dt><dd>{{ compact(contextWindow) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.task_insight_context_version') }}</dt><dd>{{ contextData.context.contextVersion || '—' }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.task_insight_compaction') }}</dt><dd>{{ compaction?.status || t('workspace.taskAgentSpace.task_insight_unavailable') }}</dd></div></dl></template><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.task_insight_unavailable') }}</p></div></section>
-      <section v-else-if="activeTab === 'agents'" class="inspector-section"><div class="section-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_agents') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_agents_hint') }}</p></div><span>{{ number(subtasks.length) }}</span></div><div v-if="subtasks.length" class="agent-list"><article v-for="entry in subtasks" :key="entry.id" class="agent-row"><Robot /><div><strong>{{ entry.child_session_id || t('workspace.taskAgentSpace.sub_agent') }}</strong><p>{{ entry.final_output || entry.error || statusText(entry) }}</p></div><span :class="statusClass(entry)">{{ statusText(entry) }}</span></article></div><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.no_subtasks') }}</p></section>
-      <section v-else class="inspector-section"><div class="section-heading"><div><h3>{{ t('workspace.taskAgentSpace.task_insight_timing') }}</h3><p>{{ t('workspace.taskAgentSpace.task_insight_timing_hint') }}</p></div><Time /></div><div class="inspector-metrics timing-metrics"><div><span>{{ t('workspace.taskAgentSpace.task_insight_duration') }}</span><strong>{{ duration }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_wall_clock') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_requests') }}</span><strong>{{ number(requests.length) }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_request_calls') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_tool_count') }}</span><strong>{{ number(tools.length) }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_tool_executions') }}</small></div><div><span>{{ t('workspace.taskAgentSpace.task_insight_cycles') }}</span><strong>{{ number(cycles) }}</strong><small>{{ t('workspace.taskAgentSpace.task_insight_cycle_count') }}</small></div></div><div class="inspector-card"><div v-if="timingRows.length" class="event-list"><article v-for="row in timingRows" :key="row.id" class="event-row"><Time /><div><strong>#{{ row.index }} · {{ row.operation || row.kind.replaceAll('_', ' ') }}</strong><p>{{ row.duration == null ? t('workspace.taskAgentSpace.task_insight_unavailable') : `${row.duration} ms` }}</p></div><time>{{ stamp(row.created_at) }}</time></article></div><p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.task_insight_no_data') }}</p></div></section>
+
+      <!-- TIMELINE -->
+      <section v-else-if="activeTab === 'timeline'" class="inspector-section" :aria-label="tr('timeline')">
+        <div class="inspector-section-title">
+          <h3>{{ tr('observed_events') }}</h3>
+          <span class="mono">{{ tr('loaded_count', { count: filteredTimeline.length }) }}</span>
+        </div>
+        <p class="inspector-description">{{ tr('timeline_hint') }}</p>
+
+        <div class="timeline-toolbar">
+          <a-input
+            v-model:value="eventSearch"
+            size="small"
+            allow-clear
+            :placeholder="tr('search_events')"
+            :aria-label="tr('search_events')"
+          />
+          <div class="event-filters">
+            <a-segmented v-model:value="eventFilter" size="small" :options="eventFilterOptions" />
+          </div>
+          <button v-if="cycleFilter !== null" type="button" class="cycle-chip" @click="cycleFilter = null">
+            <span>{{ tr('clear_cycle_filter', { cycle: cycleFilter }) }}</span>
+            <Close :size="12" />
+          </button>
+        </div>
+
+        <section v-if="selectedEvent" class="event-detail" role="region" :aria-label="tr('event_detail')">
+          <div class="inspector-section-title">
+            <h3>{{ eventTitle(selectedEvent) }}</h3>
+            <IconButton size="small" :text="tr('close_detail')" :aria-label="tr('close_detail')" @click="selectedEvent = null">
+              <template #icon><Close :size="14" /></template>
+            </IconButton>
+          </div>
+          <p class="event-detail-meta">
+            <span class="mono">{{ formatStamp(selectedEvent.created_at) }}</span>
+            <template v-if="selectedEvent.cycle != null"> · {{ tr('cycle_number', { cycle: selectedEvent.cycle }) }}</template>
+            · {{ statusLabel(selectedEvent) }}
+            <template v-if="selectedEvent.duration_ms != null"> · <span class="mono">{{ formatDuration(selectedEvent.duration_ms) }}</span></template>
+            <template v-if="selectedEvent.error_code"> · <code class="danger">{{ selectedEvent.error_code }}</code></template>
+          </p>
+          <p v-if="selectedEvent.text" class="event-detail-text">{{ selectedEvent.text }}</p>
+          <pre v-else-if="selectedEvent.arguments && Object.keys(selectedEvent.arguments).length">{{ JSON.stringify(selectedEvent.arguments, null, 2) }}</pre>
+          <pre v-if="selectedEvent.result?.preview">{{ selectedEvent.result.preview }}</pre>
+          <div class="event-detail-actions">
+            <button v-if="selectedEvent.kind === 'tool'" type="button" class="action-link-btn" @click="emit('open-tool', selectedEvent)">
+              {{ tr('open_tool') }}
+            </button>
+            <button v-if="selectedEvent.kind === 'sub_agent'" type="button" class="action-link-btn" @click="emit('open-subtask', selectedEvent)">
+              {{ tr('open_subtask') }}
+            </button>
+          </div>
+        </section>
+
+        <div v-if="filteredTimeline.length" class="inspector-table-wrapper">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>{{ tr('col_time') }}</th>
+                <th>{{ tr('col_event') }}</th>
+                <th>{{ tr('col_cycle') }}</th>
+                <th>{{ tr('col_status') }}</th>
+                <th>{{ tr('col_duration') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="entry in filteredTimeline"
+                :key="entry.id"
+                :class="{ 'selected-event': selectedEvent?.id === entry.id }"
+              >
+                <td class="mono">{{ formatClock(entry.created_at) }}</td>
+                <td>
+                  <button type="button" class="table-link-btn" @click="selectedEvent = entry">
+                    {{ eventTitle(entry) }}
+                  </button>
+                  <small v-if="entry.kind === 'tool' && (entry.error_code || entry.summary)">
+                    {{ [entry.error_code, entry.summary].filter(Boolean).join(' · ') }}
+                  </small>
+                  <small v-else-if="entry.kind === 'error' && entry.text">{{ entry.text.slice(0, 120) }}</small>
+                </td>
+                <td class="mono">{{ entry.cycle ?? '—' }}</td>
+                <td :class="{ danger: entryDanger(entry) }">{{ statusLabel(entry) }}</td>
+                <td class="mono">{{ entry.duration_ms != null ? formatDuration(entry.duration_ms) : '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
+
+        <!-- Tool Execution Ledger -->
+        <div class="inspector-section-title ledger-title">
+          <h3>{{ tr('tool_ledger') }}</h3>
+          <span class="mono">{{ formatCount(summary.tools.length) }}</span>
+        </div>
+        <p class="inspector-description">{{ tr('tool_ledger_hint') }}</p>
+        <div v-if="summary.tools.length" class="inspector-table-wrapper">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>{{ tr('col_tool') }}</th>
+                <th>{{ tr('col_cycle') }}</th>
+                <th>{{ tr('col_status') }}</th>
+                <th>{{ tr('col_duration') }}</th>
+                <th>{{ tr('col_summary') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="tool in summary.tools" :key="tool.id">
+                <td>
+                  <button type="button" class="table-link-btn" @click="emit('open-tool', tool)">
+                    {{ toolLabel(tool) }}
+                  </button>
+                </td>
+                <td class="mono">{{ tool.cycle ?? '—' }}</td>
+                <td :class="{ danger: tool.isFailed }">{{ statusLabel(tool) }}</td>
+                <td class="mono">{{ formatDuration(tool.durationMs) }}</td>
+                <td class="summary-cell">{{ tool.error_code || tool.summary || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="inspector-empty">{{ t('workspace.taskAgentSpace.no_tools') }}</p>
+      </section>
+
+      <!-- CONTEXT -->
+      <section v-else-if="activeTab === 'context'" class="inspector-section" :aria-label="tr('context')">
+        <div class="inspector-section-title">
+          <h3>{{ tr('context') }}</h3>
+          <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="loadContext">
+            <template #icon><Refresh :size="15" /></template>
+          </IconButton>
+        </div>
+        <p class="inspector-description">{{ tr('context_hint') }}</p>
+
+        <div class="inspector-metrics context-metrics">
+          <div>
+            <span>{{ tr('latest_context') }}</span>
+            <strong class="mono">{{ formatCount(summary.context.latestTokens) }}</strong>
+            <small>
+              <template v-if="summary.context.counts">
+                {{ tr('visible_messages') }} {{ formatCount(summary.context.counts.modelVisibleMessages) }} · {{ tr('raw_history') }} {{ formatCount(summary.context.counts.rawHistoryMessages) }}
+              </template>
+              <template v-else>{{ summary.context.latestSource === 'last_request' ? tr('last_request_source') : tr('unavailable') }}</template>
+            </small>
+          </div>
+          <div>
+            <span>{{ tr('token_usage') }}</span>
+            <strong class="mono">{{ formatCompact(summary.usage.inputTokens) }} / {{ formatCompact(summary.usage.outputTokens) }}</strong>
+            <small>{{ tr('token_usage_hint') }}</small>
+          </div>
+          <div>
+            <span>{{ tr('cache_hit_rate') }}</span>
+            <strong class="mono">{{ formatPercent(summary.usage.cacheHitRate) }}</strong>
+            <small v-if="summary.usage.cacheReadTokens !== null && summary.usage.cacheInputTokens !== null">
+              {{ formatCompact(summary.usage.cacheReadTokens) }} / {{ formatCompact(summary.usage.cacheInputTokens) }}
+            </small>
+            <small v-else>{{ tr('unavailable') }}</small>
+          </div>
+        </div>
+
+        <div v-if="contextNoticeKey" class="inspector-notice">
+          <Info :size="15" />
+          <span>
+            {{ tr(contextNoticeKey) }}
+            <button v-if="contextError" type="button" class="inline-retry" @click="loadContext">{{ tr('retry') }}</button>
+          </span>
+        </div>
+
+        <template v-if="summary.context.hasComposition">
+          <div class="inspector-composition" :aria-label="tr('context_composition')">
+            <span
+              v-for="part in summary.context.parts"
+              :key="part.key"
+              :style="{ width: `${part.share * 100}%`, background: part.color }"
+              :title="`${tr(`part_${part.key}`)}: ${formatCount(part.value)} (${formatPercent(part.share)})`"
+            />
+          </div>
+          <div class="inspector-legend">
+            <span v-for="part in summary.context.parts" :key="part.key">
+              <i :style="{ background: part.color }"></i>
+              {{ tr(`part_${part.key}`) }}
+              <b class="mono">{{ formatCount(part.value) }}</b>
+              <small class="mono">({{ formatPercent(part.share) }})</small>
+            </span>
+          </div>
+          <p class="inspector-description">{{ tr('context_allocation_note') }}</p>
+        </template>
+
+        <dl class="inspector-facts context-facts-list">
+          <div><dt>{{ tr('context_window') }}</dt><dd class="mono">{{ formatCount(summary.context.window) }}</dd></div>
+          <div><dt>{{ tr('compaction_threshold') }}</dt><dd class="mono">{{ formatCount(summary.context.compactionThreshold) }}</dd></div>
+          <div><dt>{{ tr('max_output_tokens') }}</dt><dd class="mono">{{ formatCount(summary.context.maxOutputTokens) }}</dd></div>
+          <div><dt>{{ tr('output_reserve') }}</dt><dd class="mono">{{ formatCount(summary.context.outputReserve) }}</dd></div>
+          <div><dt>{{ tr('context_version') }}</dt><dd class="mono" :title="summary.context.contextVersion || ''">{{ summary.context.contextVersion ? summary.context.contextVersion.slice(0, 16) : '—' }}</dd></div>
+          <div v-if="summary.context.compactionStatus">
+            <dt>{{ tr('compaction') }}</dt>
+            <dd>{{ te(`workspace.taskAgentSpace.context_compact_${summary.context.compactionStatus.status}`) ? t(`workspace.taskAgentSpace.context_compact_${summary.context.compactionStatus.status}`) : summary.context.compactionStatus.status }}</dd>
+          </div>
+          <div v-if="summary.context.lastCompaction">
+            <dt>{{ tr('last_compaction') }}</dt>
+            <dd>
+              {{ formatStamp(summary.context.lastCompaction.createdAt) }}
+              <template v-if="summary.context.lastCompaction.replacedMessageCount != null">
+                · {{ tr('replaced_messages', { count: summary.context.lastCompaction.replacedMessageCount }) }}
+              </template>
+            </dd>
+          </div>
+        </dl>
+
+        <div class="inspector-section-title ledger-title">
+          <h3>{{ tr('compaction_history') }}</h3>
+          <span class="mono">{{ formatCount(summary.context.compactionEvents.length) }}</span>
+        </div>
+        <div v-if="summary.context.compactionEvents.length" class="inspector-table-wrapper">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>{{ tr('col_time') }}</th>
+                <th>{{ tr('col_event') }}</th>
+                <th>{{ tr('col_cycle') }}</th>
+                <th>{{ tr('col_status') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="event in summary.context.compactionEvents" :key="event.id">
+                <td class="mono">{{ formatStamp(event.created_at) }}</td>
+                <td>{{ eventTitle(event) }}</td>
+                <td class="mono">{{ event.cycle ?? '—' }}</td>
+                <td :class="{ danger: entryDanger(event) }">{{ statusLabel(event) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="inspector-empty">{{ tr('no_compactions') }}</p>
+      </section>
+
+      <!-- AGENTS -->
+      <section v-else-if="activeTab === 'agents'" class="inspector-section" :aria-label="tr('agents')">
+        <div class="inspector-section-title">
+          <h3>{{ tr('agents') }}</h3>
+          <span class="mono">{{ formatCount(summary.agentLanes.length) }}</span>
+        </div>
+        <p class="inspector-description">{{ tr('agents_hint') }}</p>
+
+        <div v-if="summary.agentLanes.length" class="agent-cards">
+          <button
+            v-for="lane in summary.agentLanes"
+            :key="lane.id"
+            type="button"
+            class="agent-card"
+            :class="{ selected: selectedAgentLane?.id === lane.id }"
+            @click="selectedAgentId = lane.id"
+          >
+            <small>{{ tr(lane.isParent ? 'parent_task' : 'child_task') }} · {{ lane.isParent ? taskStatusLabel(lane.status) : statusLabel(lane.entry) }}</small>
+            <strong>{{ lane.isParent ? (lane.agentName || lane.title || tr('parent_task')) : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}` }}</strong>
+            <span v-if="lane.isParent" class="agent-meta">{{ lane.model || '—' }} · {{ tr('reported_calls_hint', { count: formatCount(lane.requestCount ?? 0) }) }}</span>
+            <span v-else class="agent-meta mono">{{ lane.childSessionId || lane.id }}</span>
+            <span v-if="lane.isParent" class="agent-token-pair">
+              {{ tr('input_tokens') }} <b class="mono">{{ formatCompact(lane.inputTokens) }}</b> · {{ tr('output_tokens') }} <b class="mono">{{ formatCompact(lane.outputTokens) }}</b>
+            </span>
+            <span v-else class="agent-token-pair">{{ formatStamp(lane.createdAt) }}</span>
+          </button>
+        </div>
+
+        <template v-if="summary.subtasks.length">
+          <div class="inspector-section-title lane-heading">
+            <h3>{{ tr('collaboration_lanes') }}</h3>
+          </div>
+          <div class="agent-lanes">
+            <div v-for="lane in summary.agentLanes" :key="lane.id" class="agent-lane">
+              <span>{{ lane.isParent ? (lane.agentName || tr('parent_task')) : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}` }}</span>
+              <div class="lane-track">
+                <button
+                  type="button"
+                  class="lane-segment"
+                  :class="{ 'is-parent': lane.isParent, danger: !lane.isParent && lane.entry?.isFailed }"
+                  :style="{ left: `${lane.left}%`, width: `${Math.min(lane.width, 100 - lane.left)}%` }"
+                  :title="`${formatClock(lane.createdAt)} → ${lane.endedAt ? formatClock(lane.endedAt) : tr('in_progress')}`"
+                  @click="selectedAgentId = lane.id"
+                />
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <section v-if="selectedAgentLane && !selectedAgentLane.isParent" class="agent-handoff">
+          <div class="inspector-section-title">
+            <h3>{{ t('workspace.taskAgentSpace.sub_agent') }} #{{ selectedAgentLane.index }}</h3>
+            <button type="button" class="action-link-btn" @click="emit('open-subtask', selectedAgentLane.entry)">
+              {{ tr('open_subtask') }}
+            </button>
+          </div>
+          <p class="event-detail-meta">
+            <span class="mono">{{ selectedAgentLane.childSessionId }}</span>
+            · {{ statusLabel(selectedAgentLane.entry) }}
+            <template v-if="selectedAgentLane.cycle != null"> · {{ tr('cycle_number', { cycle: selectedAgentLane.cycle }) }}</template>
+          </p>
+          <p v-if="selectedAgentLane.error" class="event-detail-text danger">{{ selectedAgentLane.error }}</p>
+          <p v-else-if="selectedAgentLane.finalOutput" class="event-detail-text">{{ selectedAgentLane.finalOutput }}</p>
+        </section>
+
+        <p v-if="!summary.subtasks.length" class="inspector-empty">{{ t('workspace.taskAgentSpace.no_subtasks') }}</p>
+
+        <template v-if="summary.childMcpRuns.length">
+          <div class="inspector-section-title ledger-title">
+            <h3>{{ tr('child_mcp_runs') }}</h3>
+            <span class="mono">{{ formatCount(summary.childMcpRuns.length) }}</span>
+          </div>
+          <div class="inspector-table-wrapper">
+            <table class="inspector-table">
+              <thead>
+                <tr>
+                  <th>{{ tr('col_tool') }}</th>
+                  <th>{{ tr('col_status') }}</th>
+                  <th>{{ tr('col_summary') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="run in summary.childMcpRuns" :key="run.id">
+                  <td><button type="button" class="table-link-btn" @click="emit('open-tool', run)">{{ toolLabel(run) }}</button></td>
+                  <td :class="{ danger: run.isFailed }">{{ statusLabel(run) }}</td>
+                  <td class="summary-cell">{{ run.error_code || run.mcp_run?.unknown_reason || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </section>
+
+      <!-- TIMING -->
+      <section v-else class="inspector-section" :aria-label="tr('timing')">
+        <div class="inspector-section-title">
+          <h3>{{ tr('timing_title') }}</h3>
+          <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="refreshAll">
+            <template #icon><Refresh :size="15" /></template>
+          </IconButton>
+        </div>
+        <p class="inspector-description">{{ tr('timing_hint') }}</p>
+
+        <div class="inspector-metrics">
+          <div>
+            <span>{{ tr('duration') }}</span>
+            <strong class="mono">{{ formatDuration(summary.timing.wallMs) }}</strong>
+            <small>{{ tr('wall_clock_detail') }}</small>
+          </div>
+          <div>
+            <span>{{ tr('tool_work') }}</span>
+            <strong class="mono">{{ formatDuration(summary.timing.toolDurationTotalMs) }}</strong>
+            <small>{{ tr('measured_tools', { measured: summary.timing.measuredToolCount, total: summary.tools.length }) }}</small>
+          </div>
+          <div>
+            <span>{{ tr('requests') }}</span>
+            <strong class="mono">{{ formatCount(summary.requestCount) }}</strong>
+            <small>{{ summary.timing.modelDurationTotalMs != null ? formatDuration(summary.timing.modelDurationTotalMs) : tr('llm_timing_note') }}</small>
+          </div>
+          <div>
+            <span>{{ tr('cycles') }}</span>
+            <strong class="mono">{{ formatCount(summary.cycleCount) }}</strong>
+            <small>{{ tr('cycle_count') }}</small>
+          </div>
+        </div>
+
+        <div class="timing-summary">
+          <section>
+            <div class="inspector-section-title"><h3>{{ tr('tool_breakdown') }}</h3></div>
+            <template v-if="summary.timing.toolDurationTotalMs !== null && summary.timing.toolBreakdown.length">
+              <div class="timing-strip" aria-hidden="true">
+                <span
+                  v-for="(group, idx) in summary.timing.toolBreakdown.filter(item => item.totalMs > 0)"
+                  :key="group.key"
+                  :style="{ flexGrow: group.totalMs, background: toolBreakdownColors[idx % toolBreakdownColors.length] }"
+                  :title="`${toolLabel(group)}: ${formatDuration(group.totalMs)}`"
+                />
+              </div>
+              <div class="timing-stage-list">
+                <div v-for="(group, idx) in summary.timing.toolBreakdown" :key="group.key">
+                  <span>
+                    <i :style="{ background: toolBreakdownColors[idx % toolBreakdownColors.length] }"></i>
+                    {{ toolLabel(group) }}
+                    <small class="count-tag">×{{ group.count }}</small>
+                  </span>
+                  <b class="mono">{{ formatDuration(group.totalMs) }}</b>
+                  <small class="mono">{{ group.totalMs != null ? formatPercent(group.share) : '—' }}</small>
+                </div>
+              </div>
+            </template>
+            <p v-else class="inspector-empty">{{ tr('no_tool_duration') }}</p>
+          </section>
+
+          <section>
+            <div class="inspector-section-title"><h3>{{ tr('slowest_tools') }}</h3></div>
+            <div v-if="summary.timing.slowestTools.length" class="slowest-list">
+              <button
+                v-for="tool in summary.timing.slowestTools"
+                :key="tool.id"
+                type="button"
+                class="timing-gap"
+                @click="emit('open-tool', tool)"
+              >
+                <span>
+                  <strong>{{ toolLabel(tool) }}</strong>
+                  <small>
+                    <template v-if="tool.cycle != null">{{ tr('cycle_number', { cycle: tool.cycle }) }} · </template>
+                    {{ formatClock(tool.created_at) }}
+                    <template v-if="tool.summary"> · {{ tool.summary }}</template>
+                  </small>
+                </span>
+                <b class="mono" :class="{ danger: tool.isFailed }">{{ formatDuration(tool.durationMs) }}</b>
+              </button>
+            </div>
+            <p v-else class="inspector-empty">{{ tr('no_tool_duration') }}</p>
+          </section>
+        </div>
+
+        <div class="inspector-section-title ledger-title">
+          <h3>{{ tr('cycle_timing_table') }}</h3>
+          <span class="mono">{{ formatCount(summary.cycleRows.length) }}</span>
+        </div>
+        <div v-if="summary.cycleRows.length" class="inspector-table-wrapper">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>{{ tr('col_cycle') }}</th>
+                <th>{{ tr('col_time') }}</th>
+                <th>{{ tr('span') }}</th>
+                <th>{{ tr('tool_count') }}</th>
+                <th>{{ tr('tool_work') }}</th>
+                <th>{{ tr('failure_count') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in summary.cycleRows" :key="row.id">
+                <td>
+                  <button type="button" class="table-link-btn" @click="inspectCycleInTimeline(row.cycle)">
+                    {{ tr('cycle_number', { cycle: row.cycle }) }}
+                  </button>
+                </td>
+                <td class="mono">{{ formatClock(row.startedAt) }}</td>
+                <td class="mono">{{ formatDuration(row.spanMs) }}</td>
+                <td class="mono">{{ row.toolCount }}</td>
+                <td class="mono">{{ formatDuration(row.toolDurationMs) }}</td>
+                <td class="mono" :class="{ danger: row.errorCount > 0 }">{{ row.errorCount }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
+      </section>
     </main>
+
+    <a-modal v-model:open="infoOpen" :title="tr('data_info')" :footer="null">
+      <dl class="inspector-guide">
+        <dt>{{ tr('info_usage_title') }}</dt>
+        <dd>{{ tr('info_usage_body') }}</dd>
+        <dt>{{ tr('info_context_title') }}</dt>
+        <dd>{{ tr('info_context_body') }}</dd>
+        <dt>{{ tr('info_trend_title') }}</dt>
+        <dd>{{ tr('info_trend_body') }}</dd>
+      </dl>
+    </a-modal>
   </section>
 </template>
 
 <style scoped>
-.task-inspector { --inspector-line: var(--border-color-base, #e4e8eb); --inspector-muted: var(--site-secondary-text-color, #82909a); --inspector-bg: var(--component-background, #fff); display:flex; flex-direction:column; min-width:0; min-height:0; width:min(920px,100%); height:100%; background:var(--inspector-bg); color:var(--site-text-color); }
-.inspector-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:22px 28px 17px; border-bottom:1px solid var(--inspector-line); }.inspector-title { display:flex; align-items:flex-start; gap:12px; min-width:0; }.inspector-title > svg { width:21px; height:21px; flex-shrink:0; color:var(--color-primary); }.inspector-title h2 { margin:0; font-size:17px; font-weight:600; }.inspector-title p { max-width:520px; margin:4px 0 0; overflow:hidden; color:var(--inspector-muted); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }.inspector-actions { display:flex; gap:3px; flex-shrink:0; }
-.inspector-tabs { display:flex; align-items:center; gap:4px; overflow-x:auto; padding:9px 28px; border-bottom:1px solid var(--inspector-line); }.inspector-tabs button { display:inline-flex; align-items:center; min-height:30px; padding:5px 11px; border:0; border-radius:5px; background:transparent; color:var(--inspector-muted); cursor:pointer; font-size:12px; white-space:nowrap; }.inspector-tabs button.active { background:var(--gray-background,#f4f6f7); color:var(--site-text-color); font-weight:600; }
-.inspector-body { flex:1; min-height:0; overflow:auto; padding:26px 28px 42px; }.inspector-section { display:flex; flex-direction:column; gap:18px; max-width:960px; margin:0 auto; }.inspector-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px; padding-bottom:23px; border-bottom:1px solid var(--inspector-line); }.inspector-metrics > div { min-width:0; }.inspector-metrics span,.inspector-metrics small { display:block; color:var(--inspector-muted); font-size:11px; }.inspector-metrics strong { display:block; margin:8px 0 5px; font-size:24px; font-weight:500; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }.inspector-facts { display:flex; flex-wrap:wrap; gap:10px 24px; color:var(--inspector-muted); font-size:11px; }.inspector-facts b { color:var(--site-text-color); font-weight:500; margin-left:4px; }.danger { color:var(--error-color,#b4453c)!important; }
-.inspector-grid { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:16px; }.inspector-card { min-width:0; padding:18px; border:1px solid var(--inspector-line); border-radius:7px; background:var(--component-background); }.card-heading,.section-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }.card-heading h3,.section-heading h3 { margin:0; font-size:14px; font-weight:600; }.card-heading p,.section-heading p { margin:5px 0 0; color:var(--inspector-muted); font-size:11px; line-height:1.7; }.card-heading > span,.section-heading > span { color:var(--inspector-muted); font-size:11px; font-variant-numeric:tabular-nums; }.card-heading > svg,.section-heading > svg { width:17px; height:17px; color:var(--inspector-muted); }.card-total { font-size:18px!important; color:var(--site-text-color)!important; }.request-chart { display:flex; align-items:flex-end; gap:5px; height:110px; margin:18px 0 13px; padding:0 4px; border-bottom:1px solid var(--inspector-line); }.request-bar { flex:1; min-width:3px; border-radius:3px 3px 0 0; background:var(--color-primary,#28c5e5); opacity:.76; }.request-bar.danger { background:var(--error-color,#b4453c); }.request-latest { display:flex; gap:8px; align-items:center; font-size:11px; }.request-latest strong { font-weight:500; }.request-latest span { flex:1; color:var(--inspector-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.request-latest time { color:var(--inspector-muted); font-size:10px; }
-.context-meter { height:8px; margin:18px 0 9px; overflow:hidden; border-radius:4px; background:var(--gray-background,#f0f2f3); }.context-meter span { display:block; height:100%; border-radius:inherit; background:var(--color-primary,#28c5e5); }.context-facts { display:flex; justify-content:space-between; gap:10px; color:var(--inspector-muted); font-size:11px; }.inspector-note { margin:14px 0 0; color:var(--inspector-muted); font-size:11px; }.usage-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:20px 0 0; }.usage-grid div { min-width:0; padding-top:10px; border-top:1px solid var(--inspector-line); }.usage-grid dt { color:var(--inspector-muted); font-size:11px; }.usage-grid dd { margin:7px 0 0; font-size:16px; font-variant-numeric:tabular-nums; }.event-list { display:flex; flex-direction:column; margin-top:15px; }.event-row,.agent-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:start; gap:10px; min-width:0; padding:11px 0; border-top:1px solid var(--inspector-line); }.event-row > svg,.agent-row > svg { width:15px; height:15px; flex-shrink:0; color:var(--inspector-muted); }.event-row strong,.agent-row strong { display:block; overflow-wrap:anywhere; font-size:12px; font-weight:500; }.event-row p,.agent-row p { margin:4px 0 0; overflow-wrap:anywhere; color:var(--inspector-muted); font-size:11px; line-height:1.6; }.event-row time { color:var(--inspector-muted); font-size:10px; white-space:nowrap; }.inspector-empty { margin:25px 0; color:var(--inspector-muted); font-size:12px; text-align:center; }.context-large-number { font-size:30px; font-weight:500; font-variant-numeric:tabular-nums; }.context-large-number small { color:var(--inspector-muted); font-size:12px; font-weight:400; }.context-detail { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin:22px 0 0; }.context-detail dt { color:var(--inspector-muted); font-size:11px; }.context-detail dd { margin:6px 0 0; overflow-wrap:anywhere; font-size:12px; }.agent-list { display:flex; flex-direction:column; }.agent-row { grid-template-columns:auto minmax(0,1fr) auto; }.agent-row > span { color:var(--inspector-muted); font-size:11px; }.timing-metrics { margin:0; padding:0; border:0; }.ledger .event-row { padding:13px 0; }
-@media (max-width:760px) { .inspector-header,.inspector-tabs { padding-inline:18px; }.inspector-body { padding:20px 18px 32px; }.inspector-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }.inspector-grid { grid-template-columns:1fr; }.usage-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.context-detail { grid-template-columns:1fr; } }
-.theme-dark .inspector-tabs button.active { background:#ffffff12; }.theme-dark .inspector-card { background:#ffffff03; }
+.task-inspector {
+  --inspector-line: var(--border-color-base, #e4e8eb);
+  --inspector-chrome: var(--gray-background, #f6f7f9);
+  --inspector-hover: var(--more-hover-background, #f1f4f6);
+  --inspector-muted: var(--site-secondary-text-color, #82909a);
+  --inspector-text: var(--site-text-color, #1f2329);
+  --inspector-bg: var(--component-background, #ffffff);
+  --inspector-accent: var(--color-primary, #28c5e5);
+  container-type: inline-size;
+  container-name: task-inspector;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--inspector-bg);
+  color: var(--inspector-text);
+}
+
+.inspector-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--inspector-line);
+  flex-shrink: 0;
+}
+
+.inspector-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+  color: var(--inspector-accent);
+}
+
+.inspector-heading-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.inspector-heading-main h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.inspector-heading-main p {
+  margin: 0;
+  overflow: hidden;
+  color: var(--inspector-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.inspector-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--inspector-line);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.inspector-nav button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--inspector-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.inspector-nav button:hover {
+  background: var(--inspector-chrome);
+  color: var(--inspector-text);
+}
+
+.inspector-nav button.selected {
+  color: var(--inspector-accent);
+  font-weight: 500;
+}
+
+.inspector-nav button.selected::after {
+  content: '';
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: -6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--inspector-accent);
+}
+
+.inspector-read-time {
+  margin-left: auto;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.inspector-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 22px 24px 36px;
+}
+
+.inspector-section {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.mono, code {
+  font-family: Consolas, "SFMono-Regular", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.danger {
+  color: var(--error-color, #b4453c) !important;
+}
+
+.inspector-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--inspector-line);
+}
+
+.inspector-metrics.context-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.inspector-metrics > div {
+  min-width: 0;
+  padding-left: 18px;
+  border-left: 1px solid var(--inspector-line);
+}
+
+.inspector-metrics > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.inspector-metrics span {
+  display: block;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.inspector-metrics strong {
+  display: block;
+  margin: 7px 0;
+  font-size: 23px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.inspector-metrics strong > small {
+  display: inline;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--inspector-muted);
+}
+
+.inspector-metrics > div > small {
+  display: block;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.overview-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin: -8px 0 22px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.overview-facts b {
+  margin-left: 5px;
+  color: var(--inspector-text);
+  font-weight: 500;
+}
+
+.overview-explorer.has-items {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.overview-detail {
+  min-width: 0;
+}
+
+.overview-sidebar {
+  position: sticky;
+  top: 0;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--inspector-bg);
+}
+
+.overview-sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 8px;
+  font-size: 12px;
+}
+
+.overview-sidebar-heading > span {
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.overview-sidebar-search {
+  width: calc(100% - 20px);
+  margin: 0 10px 10px;
+}
+
+.overview-sidebar-scroll {
+  max-height: 440px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.overview-sidebar-row {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-top: 1px solid var(--inspector-line);
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--inspector-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.overview-sidebar-row:hover {
+  background: var(--inspector-hover);
+}
+
+.overview-sidebar-row.selected {
+  background: var(--inspector-hover);
+  border-left-color: var(--inspector-accent);
+}
+
+.overview-sidebar-row.selected strong {
+  color: var(--inspector-accent);
+}
+
+.sidebar-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.sidebar-row-sub,
+.sidebar-row-meta {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--inspector-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trend-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.trend-heading h3,
+.inspector-section-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.trend-heading p,
+.inspector-description {
+  margin: 6px 0 14px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  line-height: 1.75;
+}
+
+.inspector-chart {
+  width: 100%;
+  height: 250px;
+}
+
+.inspector-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 8px 0 14px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.inspector-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inspector-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.inspector-legend b {
+  font-weight: 500;
+  color: var(--inspector-text);
+}
+
+.inspector-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 16px;
+  padding: 11px 13px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 5px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.inspector-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.selected-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 14px 0 6px;
+  padding: 12px 0;
+  border-block: 1px solid var(--inspector-line);
+  font-size: 12px;
+}
+
+.selected-strip > span {
+  color: var(--inspector-muted);
+}
+
+.selected-strip > span b {
+  color: var(--inspector-text);
+  font-weight: 500;
+}
+
+.stepper {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.strip-link,
+.inline-retry,
+.table-link-btn,
+.action-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--inspector-accent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.strip-link:hover,
+.inline-retry:hover,
+.table-link-btn:hover,
+.action-link-btn:hover {
+  text-decoration: underline;
+}
+
+.inline-retry {
+  margin-left: 8px;
+}
+
+.inspector-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 28px;
+  margin-top: 22px;
+}
+
+.overview-column {
+  min-width: 0;
+}
+
+.inspector-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+
+.inspector-section-title > span {
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.sub-heading {
+  margin-top: 24px;
+}
+
+.ledger-title {
+  margin-top: 28px;
+}
+
+.composition-detail {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 14px 0 12px;
+  min-width: 0;
+}
+
+.composition-donut {
+  width: 132px;
+  height: 148px;
+  flex-shrink: 0;
+}
+
+.composition-parts {
+  flex: 1;
+  min-width: 0;
+}
+
+.composition-part {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--inspector-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.composition-part:hover {
+  background: var(--inspector-hover);
+}
+
+.composition-part > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.composition-part i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.composition-part small {
+  width: 44px;
+  text-align: right;
+  color: var(--inspector-muted);
+  font-size: 10px;
+}
+
+.context-meter {
+  height: 7px;
+  margin: 12px 0 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--inspector-chrome);
+}
+
+.context-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--inspector-accent);
+}
+
+.context-facts {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.context-window-bar {
+  margin-top: 6px;
+}
+
+.inspector-composition {
+  display: flex;
+  height: 14px;
+  gap: 1px;
+  margin: 14px 0 10px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--inspector-chrome);
+}
+
+.inspector-composition > span {
+  min-width: 2px;
+  height: 100%;
+}
+
+.inspector-facts {
+  margin: 8px 0 0;
+}
+
+.inspector-facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--inspector-line);
+  font-size: 12px;
+}
+
+.inspector-facts dt {
+  color: var(--inspector-muted);
+}
+
+.inspector-facts dd {
+  margin: 0 0 0 auto;
+  overflow-wrap: anywhere;
+}
+
+.noteworthy-event {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--inspector-line);
+  background: transparent;
+  color: var(--inspector-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.noteworthy-event:hover {
+  color: var(--inspector-accent);
+}
+
+.noteworthy-event > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--inspector-muted);
+}
+
+.noteworthy-event > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.noteworthy-event strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.noteworthy-event small {
+  display: block;
+  margin-top: 4px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.timeline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 16px;
+}
+
+.timeline-toolbar > .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 180px;
+}
+
+.event-filters {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.cycle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 14px;
+  background: var(--inspector-chrome);
+  color: var(--inspector-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.event-detail {
+  margin: 14px 0 18px;
+  padding: 15px 16px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+  background: var(--inspector-chrome);
+}
+
+.event-detail-meta {
+  margin: 4px 0 10px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.event-detail-text {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.event-detail pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 5px;
+  background: var(--inspector-bg);
+  font-size: 11px;
+  line-height: 1.6;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.event-detail-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.inspector-table-wrapper {
+  overflow-x: auto;
+}
+
+.inspector-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.inspector-table th,
+.inspector-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--inspector-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.inspector-table th {
+  color: var(--inspector-muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.inspector-table td small {
+  display: block;
+  margin-top: 3px;
+  color: var(--inspector-muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.inspector-table tr.selected-event {
+  background: var(--inspector-chrome);
+}
+
+.summary-cell {
+  max-width: 260px;
+  overflow: hidden;
+  color: var(--inspector-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin: 16px 0 20px;
+}
+
+.agent-card {
+  display: block;
+  padding: 14px 16px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--inspector-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-card:hover {
+  background: var(--inspector-hover);
+}
+
+.agent-card.selected {
+  border-color: var(--inspector-accent);
+}
+
+.agent-card small,
+.agent-card .agent-meta,
+.agent-card .agent-token-pair {
+  display: block;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.agent-card strong {
+  display: block;
+  margin: 8px 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.agent-card .agent-token-pair {
+  margin-top: 10px;
+}
+
+.agent-card .agent-token-pair b {
+  color: var(--inspector-text);
+  font-weight: 500;
+}
+
+.lane-heading {
+  margin-top: 22px;
+}
+
+.agent-lanes {
+  margin: 12px 0 22px;
+  padding: 14px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+}
+
+.agent-lane {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+}
+
+.agent-lane > span {
+  width: 110px;
+  flex-shrink: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.lane-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  border-radius: 3px;
+  background: var(--inspector-chrome);
+}
+
+.lane-segment {
+  position: absolute;
+  top: 3px;
+  height: 16px;
+  min-width: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: #469ab5;
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.lane-segment.is-parent {
+  background: #647587;
+}
+
+.lane-segment.danger {
+  background: #b4453c;
+}
+
+.agent-handoff {
+  margin: 16px 0;
+  padding: 15px 16px;
+  border: 1px solid var(--inspector-line);
+  border-radius: 6px;
+}
+
+.timing-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 28px;
+  margin: 8px 0 22px;
+}
+
+.timing-strip {
+  display: flex;
+  height: 16px;
+  gap: 1px;
+  margin: 14px 0;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.timing-strip > span {
+  min-width: 3px;
+  height: 100%;
+}
+
+.timing-stage-list > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--inspector-line);
+  font-size: 12px;
+}
+
+.timing-stage-list > div > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+
+.timing-stage-list i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.timing-stage-list .count-tag {
+  color: var(--inspector-muted);
+  font-size: 10px;
+}
+
+.timing-stage-list b {
+  font-weight: 500;
+}
+
+.timing-stage-list > div > small {
+  width: 46px;
+  text-align: right;
+  color: var(--inspector-muted);
+  font-size: 11px;
+}
+
+.timing-gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 0;
+  border: 0;
+  border-bottom: 1px solid var(--inspector-line);
+  background: transparent;
+  color: var(--inspector-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.timing-gap:hover {
+  color: var(--inspector-accent);
+}
+
+.timing-gap > span {
+  min-width: 0;
+}
+
+.timing-gap strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.timing-gap small {
+  display: block;
+  margin-top: 4px;
+  color: var(--inspector-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timing-gap b {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.inspector-empty {
+  padding: 22px 0;
+  color: var(--inspector-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.inspector-empty.compact {
+  padding: 14px 10px;
+  margin: 0;
+}
+
+.inspector-guide dt {
+  margin: 14px 0 4px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.inspector-guide dt:first-child {
+  margin-top: 0;
+}
+
+.inspector-guide dd {
+  margin: 0;
+  color: var(--inspector-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+@container task-inspector (max-width: 900px) {
+  .overview-explorer.has-items {
+    grid-template-columns: 164px minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .inspector-overview-grid,
+  .timing-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+}
+
+@container task-inspector (max-width: 680px) {
+  .inspector-header,
+  .inspector-nav {
+    padding-inline: 16px;
+  }
+
+  .inspector-content {
+    padding: 18px 16px 28px;
+  }
+
+  .inspector-read-time {
+    display: none;
+  }
+
+  .inspector-metrics,
+  .inspector-metrics.context-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .inspector-metrics > div {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .overview-explorer.has-items {
+    display: block;
+  }
+
+  .overview-sidebar {
+    position: static;
+    margin-bottom: 18px;
+  }
+
+  .overview-sidebar-scroll {
+    max-height: 180px;
+  }
+}
+
+.theme-dark .task-inspector {
+  --inspector-line: #30363b;
+  --inspector-chrome: #ffffff08;
+  --inspector-hover: #ffffff10;
+}
 </style>

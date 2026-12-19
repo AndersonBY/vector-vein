@@ -157,3 +157,139 @@ test('Project file links stay local while external links remain external', async
     }
   }
 })
+
+test('buildTaskInsightSummary maps real desktop detail, token_usage, task_context, failures, tools, and sub-agents without fabricating zeros', async () => {
+  const { buildTaskInsightSummary, formatInspectorCompact, formatInspectorDuration } = await import('../src/utils/taskAgentTimeline.js')
+  const task = {
+    tid: 'task_1',
+    title: 'Analyze workspace',
+    status: 'COMPLETED',
+    model: 'gpt-4.1',
+    created_at: '2026-12-19T08:00:00Z',
+    updated_at: '2026-12-19T08:00:36Z',
+    config_snapshot: {
+      context_length: 128000,
+      agent_profile: { name: 'Researcher' },
+      mcp_tools: [{ server_id: 'srv1', server_name: 'DB', name: 'query', namespaced_name: 'mcp__srv1__query', title: 'Query DB' }],
+    },
+  }
+  const detail = {
+    task,
+    token_usage: {
+      input_tokens: 37963,
+      output_tokens: 3506,
+      reasoning_tokens: 1297,
+      latest_input_tokens: 9000,
+      cache_read_tokens: 33920,
+      cache_input_tokens: 37963,
+      reported_calls: 7,
+      cache_missing_calls: 0,
+    },
+    timeline: [
+      { id: 't1', kind: 'tool', turn_id: 'turn1', cycle: 1, tool_call_id: 'c1', tool_name: 'read_file', status: 'success', duration_ms: 120, arguments: { path: 'README.md' }, created_at: '2026-12-19T08:00:02Z' },
+      { id: 't2', kind: 'tool', turn_id: 'turn1', cycle: 1, tool_call_id: 'c2', tool_name: 'bash', status: 'error', error_code: 'exit_nonzero', duration_ms: 850, arguments: { command: 'pytest' }, created_at: '2026-12-19T08:00:05Z' },
+      { id: 'cmp1', kind: 'memory_compact_completed', turn_id: 'turn1', cycle: 2, compaction_failed: false, created_at: '2026-12-19T08:00:15Z' },
+      { id: 'sub1', kind: 'sub_agent', turn_id: 'turn1', cycle: 2, child_session_id: 'child_a', status: 'failed', error: 'Child timed out', created_at: '2026-12-19T08:00:18Z' },
+      { id: 'err1', kind: 'error', turn_id: 'turn1', cycle: 3, text: 'Rate limit exceeded', status: 'failed', model_failure: { category: 'rate_limit', http_status: 429 }, created_at: '2026-12-19T08:00:25Z' },
+    ],
+    mcp_runs: [
+      { job_id: 'j1', session_id: 'child_a', turn_id: 'turn1', tool_call_id: 'mc1', server_id: 'srv1', server_name: 'DB', tool_name: 'query', namespaced_name: 'mcp__srv1__query', status: 'UNKNOWN', dispatch_uncertain: true, unknown_code: 'timeout', unknown_reason: 'Timed out' },
+    ],
+  }
+  const contextPayload = {
+    context: {
+      contextVersion: 'a'.repeat(64),
+      projectionStage: 'durable_pre_hooks',
+      estimates: {
+        estimated: true,
+        estimator: 'local_cjk_character_estimate_v1',
+        parts: { instructions: 1500, tools: 2500, history: 4500, summary: 500, pendingInput: 0 },
+        total: 9200,
+      },
+      limits: { contextWindow: 128000, compactionThreshold: 100000, maxOutputTokens: 8192, outputReserve: 4096 },
+      lastCompaction: { seq: 14, createdAt: 1797667215000, replacedMessageCount: 8 },
+      counts: { rawRecordCount: 22, rawHistoryMessages: 10, modelVisibleMessages: 11, modelVisibleHistoryMessages: 10, pendingInputs: 0 },
+    },
+    token_usage: detail.token_usage,
+    compaction: { request_id: 'compaction/req1', status: 'completed' },
+  }
+
+  const summary = buildTaskInsightSummary(detail, task, contextPayload)
+  assert.equal(summary.hasPerRequestSeries, false)
+  assert.equal(summary.requestCount, 7)
+  assert.equal(summary.cycleCount, 3)
+  assert.equal(summary.cycleRows[0].toolCount, 2)
+  assert.equal(summary.cycleRows[0].toolSuccessCount, 1)
+  assert.equal(summary.cycleRows[0].toolErrorCount, 1)
+  assert.equal(summary.cycleRows[0].toolDurationMs, 970)
+  assert.equal(summary.cycleRows[1].compactionCount, 1)
+  assert.equal(summary.cycleRows[1].subAgentCount, 1)
+  assert.equal(summary.usage.inputTokens, 37963)
+  assert.equal(summary.usage.outputTokens, 3506)
+  assert.equal(summary.usage.totalTokens, 41469)
+  assert.ok(Math.abs(summary.usage.cacheHitRate - (33920 / 37963)) < 1e-6)
+  assert.equal(summary.context.hasComposition, true)
+  assert.equal(summary.context.latestSource, 'estimate')
+  assert.equal(summary.context.latestTokens, 9200)
+  assert.equal(summary.context.window, 128000)
+  assert.equal(summary.context.compactionThreshold, 100000)
+  assert.equal(summary.context.parts.find(p => p.key === 'unclassified').value, 200)
+  assert.equal(summary.context.completedCompactionCount, 1)
+  assert.equal(summary.failureCount, 4) // bash error, child failed, rate limit error, unknown child MCP run
+  assert.equal(summary.noteworthy.length, 5) // + memory_compact_completed (severity: info)
+  assert.equal(summary.noteworthy.find(item => item.category === 'tool' && item.toolName === 'bash').summary, 'pytest')
+  assert.equal(summary.timing.wallMs, 36000)
+  assert.equal(summary.timing.toolDurationTotalMs, 970)
+  assert.equal(summary.timing.slowestTools[0].tool_name, 'bash')
+  assert.equal(summary.childMcpRuns.length, 1)
+  assert.equal(summary.agentLanes.length, 2)
+  assert.equal(formatInspectorCompact(37963), '38.0k')
+  assert.equal(formatInspectorDuration(36000), '36.0s')
+  assert.equal(formatInspectorDuration(95000), '1m 35s')
+})
+
+test('buildTaskInsightSummary supports per-request model call events with deduplication and delta calculation', async () => {
+  const { buildTaskInsightSummary } = await import('../src/utils/taskAgentTimeline.js')
+  const detail = {
+    timeline: [
+      { id: 'm1', kind: 'model_success', turn_id: 't1', call_id: 'c1', attempt: 1, operation: 'agent_cycle', cycle: 1, usage: { input_tokens: 4000, output_tokens: 300 }, created_at: '2026-12-19T08:00:01Z' },
+      { id: 'm1-dup', kind: 'model_success', turn_id: 't1', call_id: 'c1', attempt: 1, operation: 'agent_cycle', cycle: 1, usage: { input_tokens: 4000, output_tokens: 300 }, created_at: '2026-12-19T08:00:01Z' },
+      { id: 'm2', kind: 'model_failure', turn_id: 't1', call_id: 'c2', attempt: 1, operation: 'agent_cycle', cycle: 2, usage: { input_tokens: 6500, output_tokens: 0 }, error_code: 'rate_limit', created_at: '2026-12-19T08:00:05Z' },
+    ],
+  }
+  const summary = buildTaskInsightSummary(detail, { tid: 'task_req', status: 'FAILED' }, null)
+  assert.equal(summary.hasPerRequestSeries, true)
+  assert.equal(summary.requestCount, 2)
+  assert.equal(summary.modelRequests.length, 2)
+  assert.equal(summary.modelRequests[0].delta, null)
+  assert.equal(summary.modelRequests[1].delta, 2500)
+  assert.equal(summary.modelRequests[1].failed, true)
+})
+
+test('buildTaskInsightSummary handles empty, null, and invalid metrics honestly without NaN or fake zeros', async () => {
+  const { buildTaskInsightSummary, formatInspectorCompact, formatInspectorDuration } = await import('../src/utils/taskAgentTimeline.js')
+  const summary = buildTaskInsightSummary(
+    {
+      timeline: [],
+      token_usage: { input_tokens: null, output_tokens: null, cache_read_tokens: 500, cache_input_tokens: 100, reported_calls: null },
+      runtime_settings: { context_length: 0 },
+    },
+    { tid: 'empty', status: 'PENDING' },
+    null,
+  )
+  assert.equal(summary.requestCount, null)
+  assert.equal(summary.cycleCount, 0)
+  assert.deepEqual(summary.cycleRows, [])
+  assert.equal(summary.usage.inputTokens, null)
+  assert.equal(summary.usage.totalTokens, null)
+  assert.equal(summary.usage.cacheHitRate, null)
+  assert.equal(summary.context.hasComposition, false)
+  assert.equal(summary.context.latestSource, 'none')
+  assert.equal(summary.context.window, null)
+  assert.equal(summary.context.usageRatio, null)
+  assert.equal(summary.timing.wallMs, null)
+  assert.equal(summary.timing.toolDurationTotalMs, null)
+  assert.equal(summary.failureCount, 0)
+  assert.equal(formatInspectorCompact(null), '—')
+  assert.equal(formatInspectorDuration(null), '—')
+})

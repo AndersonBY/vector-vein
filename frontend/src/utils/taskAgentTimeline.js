@@ -279,3 +279,614 @@ export function taskFileLink(href, project = false) {
   if (project && path && !path.startsWith('#') && !path.startsWith('//') && (!/^[a-z][a-z0-9+.-]*:/i.test(path) || /^[a-z]:[/\\]/i.test(path))) return path
   return null
 }
+
+export const INSPECTOR_CONTEXT_PARTS = ['instructions', 'tools', 'history', 'summary', 'pendingInput']
+
+export const INSPECTOR_CONTEXT_COLORS = {
+  instructions: '#647587',
+  tools: '#469ab5',
+  history: '#6aab9c',
+  summary: '#bd8693',
+  pendingInput: '#d1a456',
+  unclassified: '#9099a2',
+  toolSuccess: '#6aab9c',
+  toolError: '#b4453c',
+  subAgent: '#8c80ac',
+  compaction: '#bd8693',
+  modelInput: '#469ab5',
+  modelDeltaPositive: '#469ab5',
+  modelDeltaNegative: '#bd8693',
+}
+
+const validCount = value => (Number.isSafeInteger(value) && value >= 0 ? value : null)
+const validLimit = value => (Number.isSafeInteger(value) && value > 0 ? value : null)
+const validDuration = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
+const parseStamp = value => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value > 1e12 ? value : value * 1000
+  if (typeof value === 'string' && value) {
+    const parsed = Date.parse(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+const mapMcpRunToToolStatus = run => {
+  if (!run || typeof run !== 'object') return 'pending'
+  if (run.status === 'UNKNOWN' || run.dispatch_uncertain) return 'unknown'
+  if (run.status === 'FINISHED') return 'success'
+  if (run.status === 'FAILED') return 'error'
+  if (run.status === 'CANCELLED') return 'cancelled'
+  if (run.status === 'DISPATCHING') return 'running'
+  return 'pending'
+}
+
+const isToolEntryRunning = entry => (
+  ['pending', 'running'].includes(entry?.status)
+  || ['ADMITTED', 'DISPATCHING'].includes(entry?.mcp_run?.status)
+  || ['running', 'stopping'].includes(commandStatus(entry))
+)
+
+const isToolEntryFailed = entry => (
+  ['error', 'cancelled', 'unknown'].includes(entry?.status)
+  || ['FAILED', 'CANCELLED'].includes(entry?.mcp_run?.status)
+  || isMcpUnknown(entry)
+  || ['unknown', 'failed', 'timeout'].includes(commandStatus(entry))
+)
+
+export function formatInspectorCompact(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (Math.abs(value) >= 1000000) return `${(value / 1000000).toFixed(2)}M`
+  if (Math.abs(value) >= 1000) return `${(value / 1000).toFixed(1)}k`
+  return String(value)
+}
+
+export function formatInspectorDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  const totalSeconds = Math.floor(ms / 1000)
+  if (totalSeconds < 60) return `${(ms / 1000).toFixed(1)}s`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return `${minutes}m ${seconds}s`
+  const hours = Math.floor(minutes / 60)
+  return `${hours}h ${minutes % 60}m`
+}
+
+export function buildTaskInsightSummary(detail, task, contextPayload = null, options = {}) {
+  const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now()
+  const activeTask = task || detail?.task || null
+  const taskId = activeTask?.tid || ''
+  const timeline = Array.isArray(detail?.timeline) ? detail.timeline : []
+  const mcpRuns = Array.isArray(detail?.mcp_runs) ? detail.mcp_runs : []
+  const mcpTools = Array.isArray(activeTask?.config_snapshot?.mcp_tools) ? activeTask.config_snapshot.mcp_tools : []
+
+  // Merge timeline tools with extra MCP runs (including child-session MCP runs).
+  const rootTools = timeline.filter(entry => entry?.kind === 'tool')
+  const matchedCallKeys = new Set(rootTools.map(entry => `${entry.turn_id || ''}::${entry.tool_call_id || ''}`))
+  const extraMcpTools = mcpRuns
+    .filter(run => {
+      if (!run?.job_id) return false
+      const isChild = Boolean(taskId && run.session_id && run.session_id !== taskId)
+      const key = `${run.turn_id || ''}::${run.tool_call_id || ''}`
+      return isChild || !matchedCallKeys.has(key)
+    })
+    .map(run => {
+      const isChild = Boolean(taskId && run.session_id && run.session_id !== taskId)
+      const matchedTool = mcpTools.find(item => item.namespaced_name === run.namespaced_name || (item.server_id === run.server_id && item.name === run.tool_name))
+      const serverLabel = run.server_name || matchedTool?.server_name || run.server_id || 'MCP'
+      const toolLabel = matchedTool?.title || run.tool_name || run.namespaced_name || ''
+      return {
+        id: `mcp_job:${run.job_id}`,
+        kind: 'tool',
+        turn_id: run.turn_id || '',
+        session_id: run.session_id || '',
+        is_child_session: isChild,
+        tool_call_id: run.tool_call_id || '',
+        tool_name: run.namespaced_name || run.tool_name || '',
+        display_name: `${serverLabel}: ${toolLabel}`,
+        status: mapMcpRunToToolStatus(run),
+        error_code: run.error_code || run.unknown_code || '',
+        mcp_run: run,
+        arguments: {},
+        created_at: run.updated_at || run.created_at || null,
+      }
+    })
+
+  const tools = [...rootTools, ...extraMcpTools].map(entry => {
+    const cmdStatus = commandStatus(entry)
+    const durationMs = validDuration(entry.duration_ms)
+    const failed = isToolEntryFailed(entry)
+    const running = !failed && isToolEntryRunning(entry)
+    return {
+      ...entry,
+      commandStatus: cmdStatus,
+      durationMs,
+      isFailed: failed,
+      isRunning: running,
+      isUnknown: isMcpUnknown(entry) || cmdStatus === 'unknown' || entry.status === 'unknown',
+      summary: toolDisplaySummary(entry),
+    }
+  })
+
+  const subtasks = timeline
+    .filter(entry => entry?.kind === 'sub_agent')
+    .map(entry => {
+      const normalizedStatus = String(entry.status || '').toLowerCase()
+      return {
+        ...entry,
+        isFailed: ['failed', 'error', 'cancelled'].includes(normalizedStatus) || Boolean(entry.error),
+        isRunning: ['running', 'pending'].includes(normalizedStatus),
+      }
+    })
+
+  // Deduplicate per-request model calls if present in timeline (forward-compatible).
+  const seenModelCalls = new Set()
+  const rawModelRequests = []
+  for (const entry of timeline) {
+    if (entry?.kind !== 'model_success' && entry?.kind !== 'model_failure') continue
+    const callKey = entry.call_id ? `${entry.turn_id || ''}::${entry.call_id}::${entry.attempt ?? 1}` : entry.id
+    if (callKey && seenModelCalls.has(callKey)) continue
+    if (callKey) seenModelCalls.add(callKey)
+    rawModelRequests.push(entry)
+  }
+  const modelRequests = rawModelRequests.map((entry, index) => {
+    const u = entry.usage && typeof entry.usage === 'object' ? entry.usage : {}
+    const inputTokens = validCount(u.input_tokens)
+    const outputTokens = validCount(u.output_tokens)
+    const reasoningTokens = validCount(u.reasoning_tokens)
+    const cacheReadTokens = validCount(u.cache_read_tokens)
+    const prevInput = index > 0 ? validCount(rawModelRequests[index - 1]?.usage?.input_tokens) : null
+    return {
+      ...entry,
+      id: entry.id || `req:${index + 1}`,
+      seq: index + 1,
+      inputTokens,
+      outputTokens,
+      reasoningTokens,
+      cacheReadTokens,
+      delta: inputTokens !== null && prevInput !== null ? inputTokens - prevInput : null,
+      failed: entry.kind === 'model_failure',
+      durationMs: validDuration(entry.duration_ms ?? entry.metadata?.duration_ms),
+    }
+  })
+
+  // Choose freshest valid token_usage between detail and task_context response.
+  const detailUsage = detail?.token_usage && typeof detail.token_usage === 'object' ? detail.token_usage : null
+  const liveUsage = contextPayload?.token_usage && typeof contextPayload.token_usage === 'object' ? contextPayload.token_usage : null
+  const rawUsage = (liveUsage && ((validCount(liveUsage.reported_calls) ?? 0) >= (validCount(detailUsage?.reported_calls) ?? 0)))
+    ? liveUsage
+    : (detailUsage || liveUsage || {})
+
+  const inputTokens = validCount(rawUsage.input_tokens)
+  const outputTokens = validCount(rawUsage.output_tokens)
+  const reasoningTokens = validCount(rawUsage.reasoning_tokens)
+  const latestInputTokens = validCount(rawUsage.latest_input_tokens)
+  const cacheReadTokens = validCount(rawUsage.cache_read_tokens)
+  const cacheInputTokens = validLimit(rawUsage.cache_input_tokens)
+  const reportedCalls = validCount(rawUsage.reported_calls)
+  const cacheMissingCalls = validCount(rawUsage.cache_missing_calls) ?? 0
+  const totalTokens = (inputTokens !== null || outputTokens !== null)
+    ? (inputTokens ?? 0) + (outputTokens ?? 0)
+    : null
+  const cacheHitRate = (
+    cacheReadTokens !== null
+    && cacheInputTokens !== null
+    && cacheReadTokens <= cacheInputTokens
+  )
+    ? cacheReadTokens / cacheInputTokens
+    : null
+
+  const usage = {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    latestInputTokens,
+    cacheReadTokens,
+    cacheInputTokens,
+    reportedCalls,
+    cacheMissingCalls,
+    totalTokens,
+    cacheHitRate,
+  }
+
+  const requestCount = modelRequests.length > 0 ? modelRequests.length : reportedCalls
+
+  // Build per-cycle execution series directly from real timeline entries.
+  const cycleMap = new Map()
+  for (const entry of timeline) {
+    if (!Number.isFinite(entry?.cycle)) continue
+    const cycle = entry.cycle
+    let bucket = cycleMap.get(cycle)
+    if (!bucket) {
+      bucket = {
+        id: `cycle:${cycle}`,
+        cycle,
+        entries: [],
+        turnIds: new Set(),
+        firstMs: null,
+        lastMs: null,
+        startedAt: null,
+        endedAt: null,
+        toolCount: 0,
+        toolSuccessCount: 0,
+        toolErrorCount: 0,
+        toolRunningCount: 0,
+        subAgentCount: 0,
+        errorCount: 0,
+        compactionCount: 0,
+        hasReasoning: false,
+        hasAssistant: false,
+        measuredToolCount: 0,
+        toolDurationSum: 0,
+      }
+      cycleMap.set(cycle, bucket)
+    }
+    bucket.entries.push(entry)
+    if (entry.turn_id) bucket.turnIds.add(entry.turn_id)
+    const ts = parseStamp(entry.created_at)
+    if (ts !== null) {
+      if (bucket.firstMs === null || ts < bucket.firstMs) {
+        bucket.firstMs = ts
+        bucket.startedAt = entry.created_at
+      }
+      if (bucket.lastMs === null || ts > bucket.lastMs) {
+        bucket.lastMs = ts
+        bucket.endedAt = entry.created_at
+      }
+    }
+    if (entry.kind === 'tool') {
+      bucket.toolCount++
+      if (isToolEntryFailed(entry)) {
+        bucket.toolErrorCount++
+        bucket.errorCount++
+      } else if (isToolEntryRunning(entry)) {
+        bucket.toolRunningCount++
+      } else {
+        bucket.toolSuccessCount++
+      }
+      const d = validDuration(entry.duration_ms)
+      if (d !== null) {
+        bucket.measuredToolCount++
+        bucket.toolDurationSum += d
+      }
+    } else if (entry.kind === 'sub_agent') {
+      bucket.subAgentCount++
+      const subStatus = String(entry.status || '').toLowerCase()
+      if (['failed', 'error', 'cancelled'].includes(subStatus) || entry.error) bucket.errorCount++
+    } else if (entry.kind === 'error' || entry.kind === 'model_failure' || entry.kind === 'context_compaction_failed' || entry.kind === 'run_cancelled') {
+      bucket.errorCount++
+    } else if (entry.kind === 'memory_compact_completed') {
+      if (entry.compaction_failed) bucket.errorCount++
+      else bucket.compactionCount++
+    } else if (entry.kind === 'reasoning') {
+      bucket.hasReasoning = true
+    } else if (entry.kind === 'assistant') {
+      bucket.hasAssistant = true
+    }
+  }
+
+  const cycleRows = [...cycleMap.values()]
+    .sort((a, b) => a.cycle - b.cycle)
+    .map(bucket => ({
+      id: bucket.id,
+      cycle: bucket.cycle,
+      turnIds: [...bucket.turnIds],
+      startedAt: bucket.startedAt,
+      endedAt: bucket.endedAt,
+      spanMs: bucket.firstMs !== null && bucket.lastMs !== null ? Math.max(0, bucket.lastMs - bucket.firstMs) : null,
+      toolCount: bucket.toolCount,
+      toolSuccessCount: bucket.toolSuccessCount,
+      toolErrorCount: bucket.toolErrorCount,
+      toolRunningCount: bucket.toolRunningCount,
+      subAgentCount: bucket.subAgentCount,
+      errorCount: bucket.errorCount,
+      compactionCount: bucket.compactionCount,
+      hasReasoning: bucket.hasReasoning,
+      hasAssistant: bucket.hasAssistant,
+      measuredToolCount: bucket.measuredToolCount,
+      toolDurationMs: bucket.measuredToolCount > 0 ? bucket.toolDurationSum : null,
+      entries: bucket.entries,
+    }))
+
+  // Context snapshot & real category composition from task_context.
+  const rawContext = contextPayload?.context && typeof contextPayload.context === 'object' ? contextPayload.context : null
+  const rawParts = rawContext?.estimates?.parts && typeof rawContext.estimates.parts === 'object' ? rawContext.estimates.parts : null
+  const estimatedTotal = validCount(rawContext?.estimates?.total)
+  const latestTokens = estimatedTotal ?? latestInputTokens
+  const latestSource = estimatedTotal !== null ? 'estimate' : latestInputTokens !== null ? 'last_request' : 'none'
+  const contextWindow = (
+    validLimit(rawContext?.limits?.contextWindow)
+    ?? validLimit(rawContext?.limits?.runtimeContextWindow)
+    ?? validLimit(detail?.runtime_settings?.context_length)
+    ?? validLimit(activeTask?.config_snapshot?.context_length)
+  )
+  const compactionThreshold = validLimit(rawContext?.limits?.compactionThreshold)
+  const maxOutputTokens = validLimit(rawContext?.limits?.maxOutputTokens) ?? validLimit(activeTask?.config_snapshot?.max_output_tokens)
+  const outputReserve = validLimit(rawContext?.limits?.outputReserve)
+
+  const partsList = []
+  let knownPartsSum = 0
+  if (rawParts) {
+    for (const key of INSPECTOR_CONTEXT_PARTS) {
+      const value = validCount(rawParts[key])
+      if (value !== null) {
+        knownPartsSum += value
+        partsList.push({ key, value, color: INSPECTOR_CONTEXT_COLORS[key] })
+      }
+    }
+  }
+  const compositionTotal = estimatedTotal !== null ? Math.max(estimatedTotal, knownPartsSum) : (partsList.length ? knownPartsSum : null)
+  if (partsList.length && compositionTotal !== null && compositionTotal > knownPartsSum) {
+    partsList.push({ key: 'unclassified', value: compositionTotal - knownPartsSum, color: INSPECTOR_CONTEXT_COLORS.unclassified })
+  }
+  const normalizedParts = partsList.map(part => ({
+    ...part,
+    share: compositionTotal && compositionTotal > 0 ? part.value / compositionTotal : 0,
+  }))
+  const hasComposition = normalizedParts.length > 0 && (compositionTotal ?? 0) > 0
+  const usageRatio = latestTokens !== null && contextWindow !== null ? latestTokens / contextWindow : null
+  const clampedPercent = usageRatio !== null ? Math.max(0, Math.min(100, usageRatio * 100)) : null
+
+  const compactionEvents = timeline.filter(entry => (
+    entry?.kind === 'memory_compact_started'
+    || entry?.kind === 'memory_compact_completed'
+    || entry?.kind === 'context_compaction_failed'
+  ))
+  const completedTimelineCompactions = compactionEvents.filter(entry => entry.kind === 'memory_compact_completed' && !entry.compaction_failed).length
+  const lastCompaction = rawContext?.lastCompaction && typeof rawContext.lastCompaction === 'object' ? rawContext.lastCompaction : null
+  const completedCompactionCount = completedTimelineCompactions > 0 ? completedTimelineCompactions : (lastCompaction ? 1 : 0)
+
+  const context = {
+    available: Boolean(rawContext),
+    contextVersion: typeof rawContext?.contextVersion === 'string' ? rawContext.contextVersion : null,
+    projectionStage: rawContext?.projectionStage || null,
+    estimator: rawContext?.estimates?.estimator || null,
+    estimatedTotal,
+    latestTokens,
+    latestSource,
+    window: contextWindow,
+    compactionThreshold,
+    maxOutputTokens,
+    outputReserve,
+    usageRatio,
+    clampedPercent,
+    parts: normalizedParts,
+    compositionTotal,
+    hasComposition,
+    counts: rawContext?.counts && typeof rawContext.counts === 'object' ? rawContext.counts : null,
+    lastCompaction,
+    compactionStatus: contextPayload?.compaction && typeof contextPayload.compaction === 'object' ? contextPayload.compaction : null,
+    compactionEvents,
+    completedCompactionCount,
+  }
+
+  // Noteworthy events: concrete titles/details for failures, issues, and compactions.
+  const noteworthy = []
+  for (const entry of timeline) {
+    if (!entry) continue
+    if (entry.kind === 'error' || entry.kind === 'model_failure') {
+      noteworthy.push({
+        id: entry.id || `err:${noteworthy.length}`,
+        kind: entry.kind,
+        category: 'error',
+        severity: 'danger',
+        created_at: entry.created_at,
+        cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+        errorCode: entry.error_code || entry.model_failure?.category || '',
+        modelFailure: entry.model_failure || null,
+        text: entry.text || '',
+        status: entry.status || 'failed',
+        entry,
+      })
+    } else if (entry.kind === 'run_cancelled') {
+      noteworthy.push({
+        id: entry.id || `cancel:${noteworthy.length}`,
+        kind: entry.kind,
+        category: 'cancelled',
+        severity: 'danger',
+        created_at: entry.created_at,
+        cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+        status: 'cancelled',
+        entry,
+      })
+    } else if (entry.kind === 'context_compaction_failed' || (entry.kind === 'memory_compact_completed' && entry.compaction_failed)) {
+      noteworthy.push({
+        id: entry.id || `compact-fail:${noteworthy.length}`,
+        kind: entry.kind,
+        category: 'compaction',
+        severity: 'danger',
+        created_at: entry.created_at,
+        cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+        status: 'failed',
+        entry,
+      })
+    } else if (entry.kind === 'memory_compact_completed') {
+      noteworthy.push({
+        id: entry.id || `compact:${noteworthy.length}`,
+        kind: entry.kind,
+        category: 'compaction',
+        severity: 'info',
+        created_at: entry.created_at,
+        cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+        status: 'completed',
+        entry,
+      })
+    } else if (entry.kind === 'tool' && isToolEntryFailed(entry)) {
+      noteworthy.push({
+        id: entry.id || `tool-fail:${noteworthy.length}`,
+        kind: 'tool',
+        category: 'tool',
+        severity: 'danger',
+        created_at: entry.created_at,
+        cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+        toolName: entry.tool_name || '',
+        displayName: entry.display_name || '',
+        summary: toolDisplaySummary(entry),
+        errorCode: entry.error_code || entry.mcp_run?.error_code || entry.mcp_run?.unknown_code || '',
+        commandStatus: commandStatus(entry),
+        status: isMcpUnknown(entry) ? 'unknown' : (entry.status || 'error'),
+        entry,
+      })
+    } else if (entry.kind === 'sub_agent') {
+      const subStatus = String(entry.status || '').toLowerCase()
+      if (['failed', 'error', 'cancelled'].includes(subStatus) || entry.error) {
+        noteworthy.push({
+          id: entry.id || `sub-fail:${noteworthy.length}`,
+          kind: 'sub_agent',
+          category: 'sub_agent',
+          severity: 'danger',
+          created_at: entry.created_at,
+          cycle: Number.isFinite(entry.cycle) ? entry.cycle : null,
+          childSessionId: entry.child_session_id || '',
+          text: entry.error || '',
+          status: subStatus || 'failed',
+          entry,
+        })
+      }
+    }
+  }
+  for (const extra of extraMcpTools) {
+    if (!isToolEntryFailed(extra)) continue
+    noteworthy.push({
+      id: extra.id,
+      kind: 'tool',
+      category: 'tool',
+      severity: 'danger',
+      created_at: extra.created_at,
+      cycle: null,
+      toolName: extra.tool_name,
+      displayName: extra.display_name,
+      summary: extra.mcp_run?.unknown_reason || '',
+      errorCode: extra.error_code || '',
+      status: extra.status,
+      entry: extra,
+    })
+  }
+  noteworthy.reverse()
+  const failureCount = noteworthy.filter(item => item.severity === 'danger').length
+
+  // Wall clock & timing breakdown.
+  const startMs = parseStamp(activeTask?.created_at)
+  const isTerminal = ['COMPLETED', 'FAILED', 'INTERRUPTED', 'CANCELLED'].includes(String(activeTask?.status || '').toUpperCase())
+  const endMs = isTerminal ? parseStamp(activeTask?.updated_at) : nowMs
+  const wallMs = startMs !== null && endMs !== null ? Math.max(0, endMs - startMs) : null
+
+  const measuredTools = tools.filter(tool => tool.durationMs !== null)
+  const toolDurationTotalMs = measuredTools.length > 0
+    ? measuredTools.reduce((sum, tool) => sum + tool.durationMs, 0)
+    : null
+  const measuredModels = modelRequests.filter(req => req.durationMs !== null)
+  const modelDurationTotalMs = measuredModels.length > 0
+    ? measuredModels.reduce((sum, req) => sum + req.durationMs, 0)
+    : null
+
+  const toolGroupMap = new Map()
+  for (const tool of tools) {
+    const key = tool.tool_name || tool.display_name || 'unknown'
+    let group = toolGroupMap.get(key)
+    if (!group) {
+      group = {
+        key,
+        toolName: tool.tool_name || '',
+        displayName: tool.display_name || '',
+        count: 0,
+        measuredCount: 0,
+        totalMs: 0,
+        maxMs: null,
+        errorCount: 0,
+      }
+      toolGroupMap.set(key, group)
+    }
+    group.count++
+    if (tool.isFailed) group.errorCount++
+    if (tool.durationMs !== null) {
+      group.measuredCount++
+      group.totalMs += tool.durationMs
+      group.maxMs = group.maxMs === null ? tool.durationMs : Math.max(group.maxMs, tool.durationMs)
+    }
+  }
+  const toolBreakdown = [...toolGroupMap.values()]
+    .map(group => ({
+      ...group,
+      totalMs: group.measuredCount > 0 ? group.totalMs : null,
+      share: toolDurationTotalMs && toolDurationTotalMs > 0 && group.measuredCount > 0 ? group.totalMs / toolDurationTotalMs : 0,
+    }))
+    .sort((a, b) => (b.totalMs ?? -1) - (a.totalMs ?? -1) || b.count - a.count)
+
+  const slowestTools = [...measuredTools]
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 8)
+
+  // Execution lanes for parent + child agents (matching WSL familyLanes).
+  const agentLanes = []
+  if (activeTask) {
+    const laneStart = startMs ?? parseStamp(timeline[0]?.created_at)
+    const laneEnd = Math.max((laneStart ?? 0) + 1, endMs ?? parseStamp(timeline.at(-1)?.created_at) ?? (laneStart ?? 0) + 1)
+    const span = Math.max(1, laneEnd - (laneStart ?? 0))
+    agentLanes.push({
+      id: activeTask.tid || 'parent',
+      isParent: true,
+      title: activeTask.title || '',
+      agentName: activeTask.config_snapshot?.agent_profile?.name || '',
+      model: detail?.runtime_settings?.model || activeTask.model || '',
+      status: activeTask.status || '',
+      createdAt: activeTask.created_at || null,
+      endedAt: isTerminal ? activeTask.updated_at || null : null,
+      left: 0,
+      width: 100,
+      inputTokens,
+      outputTokens,
+      requestCount,
+    })
+    for (const [index, child] of subtasks.entries()) {
+      const childStart = parseStamp(child.created_at)
+      const left = laneStart !== null && childStart !== null
+        ? Math.max(0, Math.min(98, ((childStart - laneStart) / span) * 100))
+        : 0
+      const width = child.isRunning
+        ? Math.max(2, 100 - left)
+        : Math.max(2, Math.min(100 - left, 14))
+      agentLanes.push({
+        id: child.child_session_id || child.id || `child:${index + 1}`,
+        isParent: false,
+        index: index + 1,
+        childSessionId: child.child_session_id || '',
+        status: child.status || '',
+        createdAt: child.created_at || null,
+        endedAt: child.isRunning ? null : (child.updated_at || child.created_at || null),
+        finalOutput: child.final_output || '',
+        error: child.error || '',
+        cycle: Number.isFinite(child.cycle) ? child.cycle : null,
+        left,
+        width,
+        entry: child,
+      })
+    }
+  }
+
+  return {
+    timeline,
+    tools,
+    subtasks,
+    childMcpRuns: extraMcpTools.filter(item => item.is_child_session),
+    modelRequests,
+    hasPerRequestSeries: modelRequests.length > 0,
+    requestCount,
+    cycleRows,
+    cycleCount: cycleRows.length,
+    usage,
+    context,
+    noteworthy,
+    failureCount,
+    timing: {
+      wallMs,
+      toolDurationTotalMs,
+      measuredToolCount: measuredTools.length,
+      modelDurationTotalMs,
+      measuredModelCount: measuredModels.length,
+      toolBreakdown,
+      slowestTools,
+    },
+    agentLanes,
+  }
+}
