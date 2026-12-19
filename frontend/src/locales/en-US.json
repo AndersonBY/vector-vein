@@ -2363,7 +2363,6 @@
           "tts_model": "TTS model",
           "tts_voice": "TTS voice",
           "file_link": "File link",
-          "direct_play": "Direct play",
           "show_player": "Show player",
           "output_type": "Output port format",
           "output_type_only_link": "Only link",

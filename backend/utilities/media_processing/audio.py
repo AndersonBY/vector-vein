@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Literal, cast
 from abc import ABC, abstractmethod
 
-import pyaudio
 from openai import OpenAI
 from openai._types import FileTypes
 
@@ -149,6 +148,14 @@ class TTSClient:
         return output_file_path
 
     def _stream_audio(self, text: str, voice: str = ""):
+        try:
+            import pyaudio
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Real-time local audio playback requires the optional 'pyaudio' package. "
+                "Use TTS file generation for desktop playback."
+            ) from exc
+
         self.streaming = True
         self._stop_flag = False
         p = pyaudio.PyAudio()

@@ -2363,7 +2363,6 @@
           "tts_model": "语音合成模型",
           "tts_voice": "语音合成声音",
           "file_link": "音频文件链接",
-          "direct_play": "直接播放",
           "show_player": "显示播放器",
           "output_type": "输出端口格式",
           "output_type_only_link": "仅下载链接文字",

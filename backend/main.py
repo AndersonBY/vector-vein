@@ -23,7 +23,6 @@ try:
     from celery_worker import CeleryWorkerManager
     from workflow_stream.server import WebSocketServer
     from fastapi_server import FastAPIServer
-    from tts_server.server import tts_server
     from utilities.file_processing import static_file_server
     from utilities.general import LogServer, mprint
     from utilities.network import proxies_for_requests
@@ -94,9 +93,6 @@ class MainServer:
 
         self.log_server = LogServer()
         self.log_server.start()
-
-        self.tts_server = tts_server
-        tts_server.start()
 
         self.shortcuts_listener = shortcuts_listener
         # Register shortcuts
@@ -310,7 +306,6 @@ class MainServer:
             self.shortcuts_listener.stop()
             self.ws_server.stop()
             self.log_server.stop()
-            self.tts_server.terminate()
             self.window = None
 
             mprint("Terminated.")

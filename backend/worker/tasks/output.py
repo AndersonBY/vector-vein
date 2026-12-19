@@ -167,7 +167,6 @@ def audio(
     audio_type = workflow.get_node_field_value(node_id, "audio_type", "text_to_speech")
     content = workflow.get_node_field_value(node_id, "content")
     file_link = workflow.get_node_field_value(node_id, "file_link")
-    direct_play = workflow.get_node_field_value(node_id, "direct_play")
     output_type = workflow.get_node_field_value(node_id, "output_type")
 
     output_file_path = ""
@@ -178,13 +177,10 @@ def audio(
         tts_voice = workflow.get_node_field_value(node_id, "tts_voice")
 
         tts_client = TTSClient(provider=tts_provider, model=tts_model)
-        if direct_play:
-            tts_client.stream(text=content, voice=tts_voice)
-        else:
-            output_folder = Path(Settings().output_folder)
-            output_file_path = tts_client.create(text=content, voice=tts_voice, output_folder=output_folder.as_posix())
-            register_artifact(workflow.data, node_id, output_file_path)
-            output_file_path = static_file_server.get_file_url(output_file_path)
+        output_folder = Path(Settings().output_folder)
+        output_file_path = tts_client.create(text=content, voice=tts_voice, output_folder=output_folder.as_posix())
+        register_artifact(workflow.data, node_id, output_file_path)
+        output_file_path = static_file_server.get_file_url(output_file_path)
     elif audio_type == "play_audio":
         output_file_path = file_link
     else:

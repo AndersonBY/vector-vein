@@ -81,7 +81,7 @@ def test_html_and_generated_audio_keep_url_outputs(monkeypatch, tmp_path):
         audio_path.write_bytes(b"voice")
         return audio_path
     monkeypatch.setattr(output, "TTSClient", lambda **kwargs: SimpleNamespace(create=create))
-    audio = output.audio(workflow_data("output.audio", audio_type="text_to_speech", content="hello", direct_play=False, output_type="only_link"), "node")
+    audio = output.audio(workflow_data("output.audio", audio_type="text_to_speech", content="hello", direct_play=True, output_type="only_link"), "node")
     assert artifacts(audio)[0]["path"] == str(audio_path)
     assert Workflow(audio).get_node_field_value("node", "output") == "https://local/voice.wav"
 

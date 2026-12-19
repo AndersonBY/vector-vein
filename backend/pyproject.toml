@@ -37,7 +37,6 @@ dependencies = [
   "diskcache>=5.6.4",
   "mss>=10.2.0",
   "Pillow>=13.0.0",
-  "pyaudio>=0.2.14",
   "pynput>=1.8.2",
   "bilili>=1.4.15",
   "pathvalidate>=3.3.1",
@@ -59,6 +58,9 @@ requires-python = ">=3.12,<3.13"
 version = "1.0.2"
 
 [project.optional-dependencies]
+audio = [
+  "pyaudio>=0.2.14",
+]
 mac = [
     "pyobjc>=13.1; sys_platform == \"darwin\"",
 ]

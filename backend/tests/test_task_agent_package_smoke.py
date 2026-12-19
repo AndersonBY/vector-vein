@@ -69,7 +69,10 @@ def test_smoke_runs_frozen_cli_in_isolated_workspace(package, monkeypatch):
             database = workspace / "data/task-agent/sessions-s1.db"
             database.parent.mkdir(parents=True)
             database.touch()
-            output = '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"v5"}}\n'
+            output = (
+                '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"v5",'
+                '"capabilities":{"reasoning":true}}}\n'
+            )
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
     monkeypatch.setenv("PYTHONPATH", "source-tree")

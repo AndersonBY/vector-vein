@@ -60,18 +60,6 @@ export function createTemplateData() {
           return fieldsData.audio_type.value == 'text_to_speech'
         },
       },
-      "direct_play": {
-        "required": false,
-        "placeholder": "",
-        "show": false,
-        "value": false,
-        "name": "direct_play",
-        "display_name": "direct_play",
-        "type": "bool",
-        "clear_after_run": false,
-        "list": false,
-        "field_type": "checkbox",
-      },
       "tts_provider": {
         "required": false,
         "placeholder": "",

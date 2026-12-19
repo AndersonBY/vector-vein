@@ -45,9 +45,10 @@ a = Analysis(
     hookspath=["./hooks"],
     hooksconfig={},
     runtime_hooks=[],
-    # NLTK is an optional transitive dependency. Its PyInstaller runtime hook
-    # imports scipy.stats during bootstrap and crashes in the frozen module.
-    excludes=["nltk"],
+    # These packages are outside the desktop runtime contract. NLTK's runtime
+    # hook imports scipy.stats, while PyAudio belongs to the removed backend
+    # speaker path.
+    excludes=["nltk", "pyaudio"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
