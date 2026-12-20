@@ -587,3 +587,111 @@ test('workbench MCP selector supports Agent defaults, explicit empty and custom 
     delete globalThis.__workbenchMcpAPI
   }
 })
+
+test('workbench remembers user permission selection across remounts, agent switches and fresh sessions', async () => {
+  const emptyComponent = 'export default { render: () => null }'
+  const modules = {
+    '@/components/IconButton.vue': iconButtonFixture,
+    '/task-agent-workbench-perm-test.js': await componentSource('../src/views/Workspace/TaskAgent/TaskAgentWorkbench.vue', 'task-workbench-perm'),
+    '@/components/ModelPicker.vue': emptyComponent,
+    '@/components/taskAgent/AgentPicker.vue': 'import {h} from "vue";export default{props:["modelValue","disabled"],emits:["update:modelValue","change"],setup:(props,{emit})=>()=>h("AgentPicker",{value:props.modelValue,disabled:props.disabled,onChange:value=>{emit("update:modelValue",value);emit("change",value)}})}',
+    '@/views/Workspace/TaskAgent/TaskAgentProjectEditor.vue': emptyComponent,
+    '@/views/Workspace/TaskAgent/TaskAgentProjectPicker.vue': emptyComponent,
+    '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': emptyComponent,
+    '@/views/Workspace/TaskAgent/TaskAgentPermissions.vue': 'import {h} from "vue"; export default {props:["modelValue","disabled"],emits:["update:modelValue"],setup:(props,{emit})=>()=>h("Permissions",{value:props.modelValue,onChange:value=>emit("update:modelValue",value)})}',
+    '@/views/Workspace/TaskAgent/TaskAgentModelError.vue': emptyComponent,
+    '@/components/workspace/UploaderFieldUse.vue': emptyComponent,
+    '@/components/workspace/AttachmentsList.vue': emptyComponent,
+    '@/icons': 'export const DoubleRight={render:()=>null},Link=DoubleRight,Robot=DoubleRight,Send=DoubleRight,MenuUnfoldOne=DoubleRight,Edit=DoubleRight,Search=DoubleRight,Tool=DoubleRight; export const Refresh=DoubleRight,Close=DoubleRight,Delete=DoubleRight,Undo=DoubleRight,Star=DoubleRight,OffScreenOne=DoubleRight,Down=DoubleRight,OpenExternal=DoubleRight;',
+    '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__workbenchPermAPI(action,payload)',
+    '@/utils/taskAgentErrors': await readFile(new URL('../src/utils/taskAgentErrors.js', import.meta.url), 'utf8'),
+    '@/utils/common': 'export const getChatModelOptions=()=>[{value:"Local",children:[{value:"mock",label:"Mock"}]}]',
+    '@/utils/modelPreferences': 'export const validModelPair=()=>true',
+    '@/stores/modelCatalog': 'export const useModelCatalogStore=()=>({ensureLoaded:async()=>{}})',
+    '@/stores/userSettings': 'export const useUserSettingsStore=()=>({setting:{data:{model_preferences:{default:{model_provider:"Local",model:"mock"}}}}})',
+    '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
+    'ant-design-vue': 'export const message={error:()=>{},warning:()=>{}}',
+  }
+  const server = await createServer({
+    configFile: false, root: fileURLToPath(new URL('..', import.meta.url)),
+    plugins: [{ name: 'task-workbench-perm-test', resolveId: id => Object.hasOwn(modules, id) ? id : undefined, load: id => modules[id] }],
+    server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom',
+  })
+  const originalWindow = globalThis.window
+  const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storage = new Map()
+  let app
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } })
+    globalThis.window = { ...originalWindow, setTimeout: () => 1, clearTimeout: () => {} }
+    let savedServerMode = null
+    const calls = []
+    globalThis.__workbenchPermAPI = async (action, payload) => {
+      calls.push({ action, payload })
+      if (action === 'set_permission_preference') {
+        savedServerMode = payload.permission_mode
+        return { status: 200, data: { permission_mode: savedServerMode } }
+      }
+      if (action === 'profiles') {
+        return { status: 200, data: { preferred_permission_mode: savedServerMode, agents: [
+          { agent_id: 'general', name: 'General', permission_mode: 'auto' },
+          { agent_id: 'strict', name: 'Strict', permission_mode: 'ask' },
+        ] } }
+      }
+      if (action === 'mcp_tools') return { status: 200, data: { tools: [] } }
+      return { status: 200, data: { sync_error: false, tasks: [] } }
+    }
+    const component = (await server.ssrLoadModule('/task-agent-workbench-perm-test.js')).default
+    const messages = JSON.parse(await readFile(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
+    const mountWorkbench = async () => {
+      const router = createRouter({ history: createMemoryHistory(), routes: [
+        { path: '/', name: 'taskAgentWorkbench', component: { render: () => null } },
+        { path: '/tasks', name: 'taskAgentTasks', component: { render: () => null } },
+        { path: '/tasks/:taskId', name: 'taskAgentDetail', component: { render: () => null } },
+        { path: '/mcp', name: 'taskAgentMCP', component: { render: () => null } },
+        { path: '/settings', name: 'settings', component: { render: () => null } },
+      ] })
+      await router.push('/'); await router.isReady()
+      app = renderer().createApp({ render: () => h(component) })
+      app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
+      app.component('ATextarea', { props: ['value'], emits: ['update:value'], setup: (props, { emit, attrs }) => () => h('ATextarea', { ...attrs, value: props.value, 'onUpdate:value': value => emit('update:value', value) }) })
+      app.component('APopover', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => h('APopover', attrs, [slots.default?.(), slots.content?.()]) })
+      for (const name of ['AButton', 'ATooltip', 'ASpin', 'AEmpty', 'ASelect', 'AAlert', 'AInput', 'ASpace', 'ACheckbox']) {
+        app.component(name, { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => h(name, attrs, slots.default?.()) })
+      }
+      const root = { children: [] }; app.mount(root); await flush(); await flush()
+      return root
+    }
+
+    // 1. Initial default is 'auto'; user changes to 'full'
+    let root = await mountWorkbench()
+    let perm = findAll(root, node => node.type === 'Permissions')[0]
+    assert.equal(perm.props.value, 'auto')
+    perm.props.onChange('full')
+    await flush()
+    assert.equal(storage.get('task-agent-workbench-permission-mode'), 'full')
+    assert.equal(savedServerMode, 'full')
+    assert.equal(calls.filter(c => c.action === 'set_permission_preference').at(-1).payload.permission_mode, 'full')
+
+    // 2. Switching agents preserves the remembered 'full' mode
+    findAll(root, node => node.type === 'AgentPicker')[0].props.onChange('strict')
+    await flush()
+    assert.equal(findAll(root, node => node.type === 'Permissions')[0].props.value, 'full')
+    app.unmount(); app = null
+
+    // 3. Remounting in same session reads cached 'full' immediately
+    root = await mountWorkbench()
+    assert.equal(findAll(root, node => node.type === 'Permissions')[0].props.value, 'full')
+    app.unmount(); app = null
+
+    // 4. Fresh app restart (empty localStorage) hydrates 'full' from backend profiles response
+    storage.clear()
+    root = await mountWorkbench()
+    assert.equal(findAll(root, node => node.type === 'Permissions')[0].props.value, 'full')
+    assert.equal(storage.get('task-agent-workbench-permission-mode'), 'full')
+  } finally {
+    app?.unmount(); await server.close(); globalThis.window = originalWindow
+    if (storageDescriptor) Object.defineProperty(globalThis, 'localStorage', storageDescriptor); else delete globalThis.localStorage
+    delete globalThis.__workbenchPermAPI
+  }
+})

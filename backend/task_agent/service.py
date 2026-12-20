@@ -666,6 +666,36 @@ class TaskAgentService:
                 compaction = {"request_id": request_id, "status": status}
         return {"context": result, "token_usage": usage_summary(events), "compaction": compaction}
 
+    def task_inspector(self, payload):
+        if not isinstance(payload, dict) or not set(payload).issubset({"task_id", "request_key"}):
+            raise ValueError("Invalid task inspector request")
+        tid = required_id(payload.get("task_id"), "task ID")
+        request_key = payload.get("request_key")
+        if request_key is not None and (not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 512):
+            raise ValueError("Invalid request key")
+        task = self.store.get_task(tid)
+        if not task:
+            raise KeyError(tid)
+        from .inspector import build_task_inspector
+        return build_task_inspector(self.task_root, self.store, task, request_key=request_key)
+
+    def rename_task(self, payload):
+        if not isinstance(payload, dict) or set(payload) != {"task_id", "title"}:
+            raise ValueError("Invalid task rename request")
+        tid = required_id(payload.get("task_id"), "task ID")
+        raw_title = payload.get("title")
+        if not isinstance(raw_title, str):
+            raise ValueError("Invalid task title")
+        clean_title = " ".join(raw_title.split()).strip()
+        if not clean_title or len(clean_title) > 160:
+            raise ValueError("Invalid task title")
+        task = self.store.get_task(tid)
+        if not task:
+            raise KeyError(tid)
+        self.store.update_task(tid, title=clean_title)
+        from .integrations import compact_task_view
+        return {"task": compact_task_view(self.store.get_task(tid))}
+
     def compact_context(self, payload):
         if not isinstance(payload, dict) or set(payload) != {"task_id", "action_id", "expected_context_version"}:
             raise ValueError("Invalid context compaction request")

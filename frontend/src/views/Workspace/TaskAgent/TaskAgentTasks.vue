@@ -1,16 +1,35 @@
 <script setup>
 import IconButton from '@/components/IconButton.vue'
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { Plus, Search, Robot, Control, ListOne, ViewGridCard, PreviewOpen, PreviewCloseOne, Star, Delete, Close, Refresh } from '@/icons'
+import * as VvIcons from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
 import AgentPicker from '@/components/taskAgent/AgentPicker.vue'
 import { taskStatusClass } from '@/utils/taskAgentPresentation'
 import { taskNeedsPolling } from '@/utils/taskAgentTimeline'
 
-const { t, locale } = useI18n()
+const EditIcon = computed(() => VvIcons.Edit || Control)
+
+const { t, te, locale } = useI18n()
+const tr = (key, zh, en, params = {}) => {
+  const fullKey = `workspace.taskAgentSpace.${key}`
+  if (te(fullKey)) return t(fullKey, params)
+  let text = String(locale.value || '').startsWith('en') ? en : zh
+  for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v ?? ''))
+  return text
+}
+
+const dispatchWindowEvent = (name, detail) => {
+  try {
+    if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(name, { detail }))
+    }
+  } catch { /* Non-DOM test environment. */ }
+}
+
 const router = useRouter(), route = useRoute()
 const projectId = computed(() => String(route.query.project_id || ''))
 const project = ref(null), tasks = ref([]), agents = ref([]), total = ref(0)
@@ -25,14 +44,53 @@ const toggleHidden = async task => {
     if (!alive) return
     if (response.status !== 200) { message.error(t('workspace.taskAgentSpace.visibility_failed')); return }
     refreshProjects?.()
+    dispatchWindowEvent('task-agent-tasks-changed', { taskId: task.tid, action: 'visibility' })
     await loadTasks()
   } catch { if (alive) message.error(t('workspace.taskAgentSpace.visibility_failed')) }
   finally { if (alive) changingVisibility.value = null }
 }
 const pendingDelete = ref(null), deleting = ref(false), deleteError = ref('')
+const pendingRename = ref(null), renameTitle = ref(''), renaming = ref(false), renameError = ref('')
 const refreshProjects = inject('refreshTaskAgentProjects', null)
 const projectDeletion = inject('taskAgentProjectDeletion', ref(null))
 const askDelete = task => { pendingDelete.value = { ...task }; deleteError.value = '' }
+const askRename = task => { pendingRename.value = { ...task }; renameTitle.value = task.title || ''; renameError.value = '' }
+const confirmRename = async () => {
+  const task = pendingRename.value
+  if (!task || renaming.value) return
+  const cleanTitle = String(renameTitle.value || '').replace(/\s+/g, ' ').trim()
+  if (!cleanTitle || cleanTitle.length > 160) {
+    renameError.value = tr('rename_task_failed', '重命名任务失败，请重试。', 'Failed to rename task. Please try again.')
+    return
+  }
+  if (cleanTitle === task.title) {
+    pendingRename.value = null
+    return
+  }
+  renaming.value = true
+  renameError.value = ''
+  try {
+    const response = await taskAgentAPI('rename_task', { task_id: task.tid, title: cleanTitle })
+    if (!alive) return
+    if (response.status !== 200) {
+      renameError.value = tr('rename_task_failed', '重命名任务失败，请重试。', 'Failed to rename task. Please try again.')
+      return
+    }
+    const updated = response.data?.task
+    const idx = tasks.value.findIndex(item => item.tid === task.tid)
+    if (idx >= 0) {
+      tasks.value[idx] = { ...tasks.value[idx], ...(updated || {}), title: updated?.title || cleanTitle }
+    }
+    pendingRename.value = null
+    message.success(tr('task_renamed', '任务已重命名', 'Task renamed'))
+    refreshProjects?.()
+    dispatchWindowEvent('task-agent-tasks-changed', { taskId: task.tid, action: 'rename', task: updated })
+  } catch {
+    if (alive) renameError.value = tr('rename_task_failed', '重命名任务失败，请重试。', 'Failed to rename task. Please try again.')
+  } finally {
+    if (alive) renaming.value = false
+  }
+}
 const confirmDelete = async () => {
   const task = pendingDelete.value
   if (!task || deleting.value) return
@@ -46,6 +104,7 @@ const confirmDelete = async () => {
     pendingDelete.value = null
     message.success(t('workspace.taskAgentSpace.task_deleted'))
     refreshProjects?.()
+    dispatchWindowEvent('task-agent-tasks-changed', { taskId: task.tid, action: 'delete' })
     await loadTasks()
   } catch { if (alive) deleteError.value = 'failed' }
   finally { if (alive) deleting.value = false }
@@ -60,9 +119,14 @@ const sortBy = computed(() => route.query.sort === 'updated_at' ? 'updated_at' :
 const sortOrder = computed(() => route.query.order === 'asc' ? 'asc' : 'desc')
 const filterOpen = ref(statuses.value.length > 0)
 const favorites = ref([]), savedView = ref('list')
+const readFavorites = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('task-agent-favorite-tasks') || '[]')
+    if (Array.isArray(saved)) favorites.value = saved.filter(value => typeof value === 'string')
+  } catch { /* Storage is optional. */ }
+}
+readFavorites()
 try {
-  const saved = JSON.parse(localStorage.getItem('task-agent-favorite-tasks') || '[]')
-  if (Array.isArray(saved)) favorites.value = saved.filter(value => typeof value === 'string')
   savedView.value = localStorage.getItem('task-agent-task-view') === 'card' ? 'card' : 'list'
 } catch { /* Storage is optional. */ }
 const view = computed(() => ['list', 'card'].includes(route.query.view) ? route.query.view : savedView.value)
@@ -74,6 +138,7 @@ const isFavorite = task => favorites.value.includes(task.tid)
 const saveFavorites = ids => {
   favorites.value = ids
   try { localStorage.setItem('task-agent-favorite-tasks', JSON.stringify(ids)) } catch { /* Storage is optional. */ }
+  dispatchWindowEvent('task-agent-favorites-changed', { favorites: ids })
 }
 const toggleFavorite = task => saveFavorites(isFavorite(task) ? favorites.value.filter(id => id !== task.tid) : [...favorites.value, task.tid])
 const favoriteSelected = () => { saveFavorites([...new Set([...favorites.value, ...selected.value])]); selected.value = [] }
@@ -109,7 +174,7 @@ const columns = computed(() => [
   { title: t('workspace.taskAgentSpace.current_cycle'), dataIndex: 'current_cycle_index', key: 'cycle', width: 88, align: 'center' },
   { title: t('common.model'), dataIndex: 'model', key: 'model', width: 100, ellipsis: true },
   ...['created_at', 'updated_at'].map(key => ({ title: t(key === 'created_at' ? 'common.create_time' : 'common.update_time'), key, dataIndex: key, width: 140, sorter: true, sortOrder: sortBy.value === key ? (sortOrder.value === 'asc' ? 'ascend' : 'descend') : null })),
-  { title: t('common.action'), key: 'action', width: 160, align: 'center', fixed: 'right' },
+  { title: t('common.action'), key: 'action', width: 184, align: 'center', fixed: 'right' },
 ])
 const pagination = computed(() => ({ current: page.value, pageSize: pageSize.value, total: total.value, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'], hideOnSinglePage: false }))
 const tableChange = (next, filters, sorter) => updateQuery({ page: String(next.current), page_size: String(next.pageSize),
@@ -143,6 +208,11 @@ const loadTasks = async (quiet = false) => {
     }
   }
 }
+const onTasksChanged = () => { if (alive) loadTasks(true) }
+onMounted(() => {
+  window?.addEventListener?.('task-agent-favorites-changed', readFavorites)
+  window?.addEventListener?.('task-agent-tasks-changed', onTasksChanged)
+})
 watch(search, value => {
   clearTimeout(searchTimer)
   if (value === String(route.query.search || '')) return
@@ -156,13 +226,18 @@ watch(projectDeletion, deleted => {
   loadTasks()
 })
 watch(() => JSON.stringify(request.value), () => { tasks.value = []; total.value = 0; selected.value = []; loadTasks() }, { immediate: true })
-onBeforeUnmount(() => { alive = false; generation++; clearTimeout(searchTimer); if (timer !== null) window.clearTimeout(timer) })
+onBeforeUnmount(() => {
+  alive = false; generation++; clearTimeout(searchTimer)
+  if (timer !== null) window.clearTimeout(timer)
+  window?.removeEventListener?.('task-agent-favorites-changed', readFavorites)
+  window?.removeEventListener?.('task-agent-tasks-changed', onTasksChanged)
+})
 </script>
 
 <template>
   <main class="tasks-page">
     <header class="tasks-header">
-      <div class="header-title"><h1>{{ t('workspace.taskAgentSpace.tasks') }}</h1><span aria-live="polite">{{ total }}</span><router-link v-if="projectId" class="project-scope" :to="{ name: 'taskAgentProject', params: { projectId } }">{{ project?.name || t('workspace.taskAgentSpace.projects') }}</router-link></div>
+      <div class="header-title"><h1>{{ t('workspace.taskAgentSpace.tasks') }}</h1><span class="vv-tabular" aria-live="polite">{{ total }}</span><router-link v-if="projectId" class="project-scope" :to="{ name: 'taskAgentProject', params: { projectId } }">{{ project?.name || t('workspace.taskAgentSpace.projects') }}</router-link></div>
       <router-link :to="createRoute"><IconButton type="primary" class="create-task-button" :text="t('workspace.taskAgentSpace.create_new_task')"><template #icon><Plus /></template></IconButton></router-link>
     </header>
     <section class="tasks-toolbar" :aria-label="t('workspace.taskAgentSpace.task_list_controls')">
@@ -177,7 +252,7 @@ onBeforeUnmount(() => { alive = false; generation++; clearTimeout(searchTimer); 
     <section class="tasks-content" :aria-busy="loading">
       <a-alert v-if="failed" class="sync-notice" type="warning" show-icon :message="t('workspace.taskAgentSpace.sync_error')"><template #action><IconButton size="small" :loading="loading" @click="loadTasks()" :text="t('workspace.taskAgentSpace.retry')"><template #icon><Refresh /></template></IconButton></template></a-alert>
       <div v-if="view === 'list'" class="table-container">
-        <a-table class="tasks-table" row-key="tid" size="middle" :columns="columns" :data-source="tasks" :loading="loading" :pagination="pagination" :scroll="{ x: 1180 }" :custom-row="task => ({ onClick: event => openTask(task, event) })" :row-selection="{ selectedRowKeys: selected, onChange: value => selected = value, columnWidth: 32 }" @change="tableChange">
+        <a-table class="tasks-table" row-key="tid" size="middle" :columns="columns" :data-source="tasks" :loading="loading" :pagination="pagination" :scroll="{ x: 1200 }" :custom-row="task => ({ onClick: event => openTask(task, event) })" :row-selection="{ selectedRowKeys: selected, onChange: value => selected = value, columnWidth: 32 }" @change="tableChange">
           <template #bodyCell="{ column, record }">
             <router-link v-if="column.key === 'title'" class="task-link" :title="record.title" :to="taskRoute(record)"><Star v-if="isFavorite(record)" class="favorite-icon" theme="filled" /><span>{{ record.title }}</span></router-link>
             <router-link v-else-if="column.key === 'agent'" class="agent-link" :title="agentName(profileOf(record))" :to="{ name: 'taskAgentEdit', params: { agentId: profileOf(record)?.agent_id || 'general' } }">{{ agentName(profileOf(record)) }}</router-link>
@@ -185,14 +260,42 @@ onBeforeUnmount(() => { alive = false; generation++; clearTimeout(searchTimer); 
             <router-link v-else-if="column.key === 'project' && record.project_id" class="project-link" :to="{ name: 'taskAgentProject', params: { projectId: record.project_id } }" :title="projectName(record)">{{ projectName(record) }}</router-link>
             <span v-else-if="column.key === 'project'" class="secondary-text">{{ projectName(record) }}</span>
             <time v-else-if="column.key === 'created_at' || column.key === 'updated_at'" :datetime="record[column.key]">{{ dateLabel(record[column.key]) }}</time>
-            <div v-else-if="column.key === 'action'" class="row-actions"><IconButton size="small" type="text" :disabled="Boolean(changingVisibility)" :loading="changingVisibility === record.tid" :aria-label="t('workspace.taskAgentSpace.' + (record.hidden ? 'restore_task' : 'hide_task'))" @click="toggleHidden(record)" :text="t('workspace.taskAgentSpace.' + (record.hidden ? 'restore_task' : 'hide_task'))"><template #icon><PreviewOpen v-if="record.hidden" /><PreviewCloseOne v-else /></template></IconButton><IconButton size="small" type="text" :aria-label="t('workspace.taskAgentSpace.' + (isFavorite(record) ? 'unfavorite_task' : 'favorite_task'))" :aria-pressed="isFavorite(record)" @click="toggleFavorite(record)" :text="t('workspace.taskAgentSpace.' + (isFavorite(record) ? 'unfavorite_task' : 'favorite_task'))"><template #icon><Star :theme="isFavorite(record) ? 'filled' : 'outline'" :class="{ 'favorite-icon': isFavorite(record) }" /></template></IconButton><a-tooltip :title="t('workspace.taskAgentSpace.task_detail')"><router-link :to="taskRoute(record)" :aria-label="t('workspace.taskAgentSpace.task_detail')"><PreviewOpen /></router-link></a-tooltip><IconButton size="small" type="text" danger :aria-label="t('workspace.taskAgentSpace.delete_task')" @click="askDelete(record)" :text="t('workspace.taskAgentSpace.delete_task')"><template #icon><Delete /></template></IconButton></div>
+            <div v-else-if="column.key === 'action'" class="row-actions">
+              <IconButton size="small" type="text" :aria-label="tr('rename_task', '重命名任务', 'Rename task')" @click="askRename(record)" :text="tr('rename_task', '重命名任务', 'Rename task')"><template #icon><component :is="EditIcon" /></template></IconButton>
+              <IconButton size="small" type="text" :disabled="Boolean(changingVisibility)" :loading="changingVisibility === record.tid" :aria-label="t('workspace.taskAgentSpace.' + (record.hidden ? 'restore_task' : 'hide_task'))" @click="toggleHidden(record)" :text="t('workspace.taskAgentSpace.' + (record.hidden ? 'restore_task' : 'hide_task'))"><template #icon><PreviewOpen v-if="record.hidden" /><PreviewCloseOne v-else /></template></IconButton>
+              <IconButton size="small" type="text" :aria-label="t('workspace.taskAgentSpace.' + (isFavorite(record) ? 'unfavorite_task' : 'favorite_task'))" :aria-pressed="isFavorite(record)" @click="toggleFavorite(record)" :text="t('workspace.taskAgentSpace.' + (isFavorite(record) ? 'unfavorite_task' : 'favorite_task'))"><template #icon><Star :theme="isFavorite(record) ? 'filled' : 'outline'" :class="{ 'favorite-icon': isFavorite(record) }" /></template></IconButton>
+              <a-tooltip :title="t('workspace.taskAgentSpace.task_detail')"><router-link :to="taskRoute(record)" :aria-label="t('workspace.taskAgentSpace.task_detail')"><PreviewOpen /></router-link></a-tooltip>
+              <IconButton size="small" type="text" danger :aria-label="t('workspace.taskAgentSpace.delete_task')" @click="askDelete(record)" :text="t('workspace.taskAgentSpace.delete_task')"><template #icon><Delete /></template></IconButton>
+            </div>
           </template>
           <template #emptyText><a-empty :description="t(filtered ? 'workspace.taskAgentSpace.no_matching_tasks' : 'workspace.taskAgentSpace.no_recent_activity')"><IconButton v-if="filtered" @click="clearFilters" :text="t('workspace.taskAgentSpace.profile_clear_filters')"><template #icon><Close /></template></IconButton></a-empty></template>
           <template #footer><div v-if="selected.length" class="selection-actions"><span>{{ t('workspace.taskAgentSpace.selected_tasks', { count: selected.length }) }}</span><IconButton size="small" @click="favoriteSelected" :text="t('workspace.taskAgentSpace.favorite_selected')"><template #icon><Star /></template></IconButton><IconButton size="small" type="text" @click="selected = []" :text="t('common.cancel')"><template #icon><Close /></template></IconButton></div></template>
         </a-table>
       </div>
       <a-spin v-else :spinning="loading">
-        <div v-if="tasks.length" class="task-card-grid"><article v-for="task in tasks" :key="task.tid" class="task-card" @click="openTask(task, $event)"><div class="card-heading"><router-link class="task-link" :to="taskRoute(task)"><Star v-if="isFavorite(task)" class="favorite-icon" theme="filled" /><h2>{{ task.title }}</h2></router-link><a-tag :color="statusColor(task.status)" :bordered="false">{{ t('workspace.taskAgentSpace.status_' + task.status) }}</a-tag></div><p class="task-goal">{{ task.goal }}</p><dl><div><dt>{{ t('workspace.taskAgentSpace.source_agent') }}</dt><dd>{{ agentName(profileOf(task)) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.projects') }}</dt><dd>{{ projectName(task) }}</dd></div><div><dt>{{ t('workspace.taskAgentSpace.current_cycle') }}</dt><dd>{{ task.current_cycle_index }}</dd></div></dl><footer><time :datetime="task.created_at">{{ dateLabel(task.created_at) }}</time><span class="card-actions"><IconButton size="small" type="text" :disabled="Boolean(changingVisibility)" :loading="changingVisibility === task.tid" :aria-label="t('workspace.taskAgentSpace.' + (task.hidden ? 'restore_task' : 'hide_task'))" @click="toggleHidden(task)" :text="t('workspace.taskAgentSpace.' + (task.hidden ? 'restore_task' : 'hide_task'))"><template #icon><PreviewOpen v-if="task.hidden" /><PreviewCloseOne v-else /></template></IconButton><IconButton size="small" type="text" danger :aria-label="t('workspace.taskAgentSpace.delete_task')" @click="askDelete(task)" :text="t('workspace.taskAgentSpace.delete_task')"><template #icon><Delete /></template></IconButton><IconButton size="small" type="text" :aria-label="t('workspace.taskAgentSpace.' + (isFavorite(task) ? 'unfavorite_task' : 'favorite_task'))" :aria-pressed="isFavorite(task)" @click="toggleFavorite(task)" :text="t('workspace.taskAgentSpace.' + (isFavorite(task) ? 'unfavorite_task' : 'favorite_task'))"><template #icon><Star :theme="isFavorite(task) ? 'filled' : 'outline'" :class="{ 'favorite-icon': isFavorite(task) }" /></template></IconButton></span></footer></article></div>
+        <div v-if="tasks.length" class="task-card-grid">
+          <article v-for="task in tasks" :key="task.tid" class="task-card" @click="openTask(task, $event)">
+            <div class="card-heading">
+              <router-link class="task-link" :to="taskRoute(task)"><Star v-if="isFavorite(task)" class="favorite-icon" theme="filled" /><h2>{{ task.title }}</h2></router-link>
+              <a-tag :color="statusColor(task.status)" :bordered="false">{{ t('workspace.taskAgentSpace.status_' + task.status) }}</a-tag>
+            </div>
+            <p class="task-goal">{{ task.goal }}</p>
+            <dl>
+              <div><dt>{{ t('workspace.taskAgentSpace.source_agent') }}</dt><dd>{{ agentName(profileOf(task)) }}</dd></div>
+              <div><dt>{{ t('workspace.taskAgentSpace.projects') }}</dt><dd>{{ projectName(task) }}</dd></div>
+              <div><dt>{{ t('workspace.taskAgentSpace.current_cycle') }}</dt><dd class="vv-tabular">{{ task.current_cycle_index }}</dd></div>
+            </dl>
+            <footer>
+              <time :datetime="task.created_at">{{ dateLabel(task.created_at) }}</time>
+              <span class="card-actions">
+                <IconButton size="small" type="text" :aria-label="tr('rename_task', '重命名任务', 'Rename task')" @click="askRename(task)" :text="tr('rename_task', '重命名任务', 'Rename task')"><template #icon><component :is="EditIcon" /></template></IconButton>
+                <IconButton size="small" type="text" :disabled="Boolean(changingVisibility)" :loading="changingVisibility === task.tid" :aria-label="t('workspace.taskAgentSpace.' + (task.hidden ? 'restore_task' : 'hide_task'))" @click="toggleHidden(task)" :text="t('workspace.taskAgentSpace.' + (task.hidden ? 'restore_task' : 'hide_task'))"><template #icon><PreviewOpen v-if="task.hidden" /><PreviewCloseOne v-else /></template></IconButton>
+                <IconButton size="small" type="text" danger :aria-label="t('workspace.taskAgentSpace.delete_task')" @click="askDelete(task)" :text="t('workspace.taskAgentSpace.delete_task')"><template #icon><Delete /></template></IconButton>
+                <IconButton size="small" type="text" :aria-label="t('workspace.taskAgentSpace.' + (isFavorite(task) ? 'unfavorite_task' : 'favorite_task'))" :aria-pressed="isFavorite(task)" @click="toggleFavorite(task)" :text="t('workspace.taskAgentSpace.' + (isFavorite(task) ? 'unfavorite_task' : 'favorite_task'))"><template #icon><Star :theme="isFavorite(task) ? 'filled' : 'outline'" :class="{ 'favorite-icon': isFavorite(task) }" /></template></IconButton>
+              </span>
+            </footer>
+          </article>
+        </div>
         <a-empty v-else class="card-empty" :description="t(filtered ? 'workspace.taskAgentSpace.no_matching_tasks' : 'workspace.taskAgentSpace.no_recent_activity')" />
         <a-pagination v-if="total" class="card-pagination" v-bind="pagination" @change="(current, size) => updateQuery({ page: String(current), page_size: String(size) })" />
       </a-spin>
@@ -201,72 +304,78 @@ onBeforeUnmount(() => { alive = false; generation++; clearTimeout(searchTimer); 
       <p>{{ t('workspace.taskAgentSpace.delete_task_confirm', { title: pendingDelete?.title || '' }) }}</p>
       <a-alert v-if="deleteError" type="error" show-icon :message="t('workspace.taskAgentSpace.delete_error_' + deleteError)" />
     </a-modal>
+    <a-modal :open="!!pendingRename" :title="tr('rename_task', '重命名任务', 'Rename task')" :ok-text="t('common.save')" :cancel-text="t('common.cancel')" :ok-button-props="{ disabled: !renameTitle.trim() }" :confirm-loading="renaming" :cancel-button-props="{ disabled: renaming }" :closable="!renaming" :keyboard="!renaming" :mask-closable="false" @ok="confirmRename" @cancel="!renaming && (pendingRename = null)">
+      <a-alert v-if="renameError" type="error" show-icon :message="renameError" class="rename-alert" />
+      <a-input v-model:value="renameTitle" :maxlength="160" show-count :disabled="renaming" :placeholder="tr('rename_task_placeholder', '输入新的任务标题', 'Enter a new task title')" :aria-label="tr('rename_task', '重命名任务', 'Rename task')" @press-enter="confirmRename" />
+    </a-modal>
   </main>
 </template>
 
 <style scoped>
-.tasks-page { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--site-text-color); }
-.tasks-header { display: flex; flex-shrink: 0; min-height: 56px; padding: 0 8px; align-items: center; justify-content: space-between; gap: 12px; border-bottom: var(--light-border); background: var(--component-background); }
+.tasks-page { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--vv-text); background: var(--vv-bg-canvas); }
+.tasks-header { display: flex; flex-shrink: 0; min-height: 56px; padding: 0 24px; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--vv-border); background: var(--vv-bg-surface); }
 .header-title { display: flex; min-width: 0; align-items: baseline; gap: 9px; }
-.header-title h1 { margin: 0; font-size: 18px; font-weight: 650; }
-.header-title > span { color: var(--site-secondary-text-color); font-size: 12px; font-variant-numeric: tabular-nums; }
-:deep(.create-task-button) { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; }
-.project-scope { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--site-secondary-text-color); }
-.tasks-toolbar { display: flex; flex-shrink: 0; min-height: 56px; padding: 10px 8px; align-items: center; gap: 8px; border-bottom: var(--light-border); background: var(--component-background); }
-.task-search { width: min(250px, 36vw); min-width: 180px; }
+.header-title h1 { margin: 0; font-size: 18px; font-weight: 600; color: var(--vv-text); }
+.header-title > span { color: var(--vv-text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+:deep(.create-task-button) { display: inline-flex; align-items: center; gap: 6px; border-radius: var(--vv-radius-xs); }
+.project-scope { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--vv-text-secondary); }
+.tasks-toolbar { display: flex; flex-shrink: 0; min-height: 54px; padding: 10px 24px; align-items: center; gap: 8px; border-bottom: 1px solid var(--vv-border); background: var(--vv-bg-surface); }
+.task-search { width: min(260px, 36vw); min-width: 180px; }
 .agent-filter-control { position: relative; width: 220px; min-width: 160px; }
 .agent-filter { width: 100%; }
 .toolbar-spacer { flex: 1; }
-:deep(.filter-button) { display: inline-flex; align-items: center; gap: 6px; color: var(--site-secondary-text-color); }
-:deep(.filter-button).active { color: var(--site-text-color); border-color: var(--color-primary); }
-.filter-count { margin-left: 6px; color: var(--color-primary); font-variant-numeric: tabular-nums; }
-.view-toggle { display: flex; flex-shrink: 0; gap: 2px; padding: 2px; border: var(--light-border); border-radius: 6px; }
-.view-toggle :deep(.ant-btn) { width: 30px; height: 28px; padding: 0; color: var(--site-secondary-text-color); }
-.view-toggle :deep(.selected) { background: var(--gray-background); color: var(--site-text-color); }
-.filter-strip { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 12px; padding: 8px; border-bottom: var(--light-border); font-size: 12px; }
+:deep(.filter-button) { display: inline-flex; align-items: center; gap: 6px; color: var(--vv-text-secondary); }
+:deep(.filter-button).active { color: var(--vv-accent); border-color: var(--vv-border-focus); background: var(--vv-accent-soft); }
+.filter-count { margin-left: 6px; color: var(--vv-accent); font-variant-numeric: tabular-nums; }
+.view-toggle { display: flex; flex-shrink: 0; gap: 2px; padding: 2px; border: 1px solid var(--vv-border); border-radius: var(--vv-radius-xs); background: var(--vv-bg-subtle); }
+.view-toggle :deep(.ant-btn) { width: 30px; height: 28px; padding: 0; color: var(--vv-text-tertiary); }
+.view-toggle :deep(.selected) { background: var(--vv-bg-surface); color: var(--vv-text); box-shadow: var(--vv-shadow-xs); }
+.filter-strip { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 12px; padding: 8px 24px; border-bottom: 1px solid var(--vv-border); background: var(--vv-bg-subtle); font-size: 12px; }
 .filter-strip :deep(.ant-checkbox-group) { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .filter-strip :deep(.ant-checkbox-wrapper) { margin: 0; font-size: 12px; }
-.tasks-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 20px 8px 12px; background: var(--gray-background); }
+.tasks-content { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px 24px; background: var(--vv-bg-canvas); }
 .sync-notice { margin-bottom: 12px; }
-.table-container { overflow: hidden; border: var(--light-border); border-radius: 8px; background: var(--component-background); }
+.rename-alert { margin-bottom: 12px; }
+.table-container { overflow: hidden; border: 1px solid var(--vv-border); border-radius: var(--vv-radius-md); background: var(--vv-bg-surface); box-shadow: var(--vv-shadow-xs); }
 .tasks-table :deep(.ant-table) { background: transparent; }
-.tasks-table :deep(.ant-table-thead > tr > th) { height: 46px; background: var(--gray-background); color: var(--site-secondary-text-color); font-size: 12px; font-weight: 500; }
-.tasks-table :deep(.ant-table-tbody > tr > td) { height: 55px; background: var(--component-background); color: var(--site-text-color); font-size: 13px; }
-.tasks-table :deep(.ant-table-tbody > tr:hover > td) { background: var(--more-hover-background); }
-.tasks-table :deep(.ant-table-footer) { min-height: 24px; padding: 0 16px; background: var(--gray-background); }
-.tasks-table :deep(.ant-pagination) { margin: 16px; }
-.task-link, .agent-link, .project-link { max-width: 100%; color: var(--site-text-color); }
-.task-link { display: inline-flex; align-items: center; gap: 6px; }
+.tasks-table :deep(.ant-table-thead > tr > th) { height: 44px; background: var(--vv-bg-subtle); color: var(--vv-text-secondary); font-size: 12px; font-weight: 600; border-bottom: 1px solid var(--vv-border); }
+.tasks-table :deep(.ant-table-tbody > tr > td) { height: 54px; background: var(--vv-bg-surface); color: var(--vv-text); font-size: 13px; border-bottom: 1px solid var(--vv-border-subtle); transition: background-color 140ms var(--ease-out); }
+.tasks-table :deep(.ant-table-tbody > tr:hover > td) { background: var(--vv-bg-hover); }
+.tasks-table :deep(.ant-table-footer) { min-height: 24px; padding: 0 16px; background: var(--vv-bg-subtle); }
+.tasks-table :deep(.ant-pagination) { margin: 14px 16px; }
+.task-link, .agent-link, .project-link { max-width: 100%; color: var(--vv-text); transition: color 140ms var(--ease-out); }
+.task-link { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
 .task-link span, .agent-link, .project-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-link, .project-link { display: block; }
-.task-link:hover, .agent-link:hover, .project-link:hover { color: var(--color-primary); }
-.favorite-icon { flex-shrink: 0; color: #d99c16; }
-.secondary-text, time { color: var(--site-secondary-text-color); font-size: 12px; }
+.agent-link, .project-link { display: block; color: var(--vv-text-secondary); }
+.task-link:hover, .agent-link:hover, .project-link:hover { color: var(--vv-accent); }
+.favorite-icon { flex-shrink: 0; color: var(--vv-warning); }
+.secondary-text, time { color: var(--vv-text-tertiary); font-size: 12px; }
 time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.tasks-table time { color: var(--site-text-color); font-size: 13px; }
-.row-actions { display: flex; align-items: center; justify-content: center; gap: 4px; }
-.row-actions :deep(.ant-btn), .row-actions a { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 5px; color: var(--site-secondary-text-color); }
-.row-actions :deep(.ant-btn-dangerous) { color: var(--error-color, #ff4d4f); }
-.card-actions { display: inline-flex; gap: 4px; }
-.row-actions a:hover { color: var(--color-primary); background: var(--more-hover-background); }
-.row-actions a:focus-visible { outline: 2px solid var(--color-primary); }
+.tasks-table time { color: var(--vv-text-secondary); font-size: 12.5px; }
+.row-actions { display: flex; align-items: center; justify-content: center; gap: 2px; transition: opacity 140ms var(--ease-out); }
+.row-actions :deep(.ant-btn), .row-actions a { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--vv-radius-xs); color: var(--vv-text-secondary); }
+.row-actions :deep(.ant-btn-dangerous) { color: var(--vv-danger); }
+.card-actions { display: inline-flex; gap: 2px; }
+.row-actions a:hover { color: var(--vv-accent); background: var(--vv-bg-hover); }
+.row-actions a:focus-visible { outline: 2px solid var(--vv-accent); }
 .selection-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px 0; font-size: 12px; }
-.task-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.task-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .tasks-table :deep(.ant-table-row), .task-card { cursor: pointer; }
-.task-card { min-width: 0; padding: 20px; border: var(--light-border); border-radius: 8px; background: var(--component-background); }
+.task-card { min-width: 0; padding: 18px 20px; border: 1px solid var(--vv-border); border-radius: var(--vv-radius-md); background: var(--vv-bg-surface); box-shadow: var(--vv-shadow-xs); transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), transform 160ms var(--ease-out); }
+.task-card:hover { border-color: var(--vv-border-strong); box-shadow: var(--vv-shadow-sm); }
 .card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .card-heading .task-link { min-width: 0; }
-.card-heading h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: 15px; font-weight: 600; }
+.card-heading h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; font-size: 14.5px; font-weight: 600; color: var(--vv-text); }
 .card-heading :deep(.ant-tag) { flex-shrink: 0; margin: 0; }
-.task-goal { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 40px; overflow: hidden; margin: 14px 0; color: var(--site-secondary-text-color); font-size: 13px; }
-.task-card dl { display: grid; gap: 8px; margin: 0; font-size: 12px; }
+.task-goal { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 40px; overflow: hidden; margin: 12px 0; color: var(--vv-text-secondary); font-size: 12.5px; line-height: 1.6; }
+.task-card dl { display: grid; gap: 7px; margin: 0; font-size: 12px; }
 .task-card dl > div { display: flex; gap: 12px; }
-.task-card dt { flex-shrink: 0; color: var(--site-secondary-text-color); }
-.task-card dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
-.task-card footer { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 10px; border-top: var(--light-border); }
+.task-card dt { flex-shrink: 0; color: var(--vv-text-tertiary); }
+.task-card dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; color: var(--vv-text-secondary); }
+.task-card footer { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--vv-border-subtle); }
 .card-pagination { display: flex; justify-content: flex-end; margin-top: 20px; }
 .card-empty { padding: 48px 0; }
 @media (hover: hover) and (pointer: fine) { .row-actions { opacity: 0; } .tasks-table :deep(.ant-table-row:hover) .row-actions, .row-actions:focus-within { opacity: 1; } }
 @media (max-width: 1280px) { .task-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 900px) { .tasks-toolbar { flex-wrap: wrap; }.tasks-content { padding: 16px; }.task-search { flex: 1; min-width: 160px; }.agent-filter-control { flex: 1; }.toolbar-spacer { display: none; }.task-card-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) { .tasks-header, .tasks-toolbar, .filter-strip { padding-inline: 16px; } .tasks-toolbar { flex-wrap: wrap; } .tasks-content { padding: 16px; } .task-search { flex: 1; min-width: 160px; } .agent-filter-control { flex: 1; } .toolbar-spacer { display: none; } .task-card-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

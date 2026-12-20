@@ -9,9 +9,24 @@ FILE_TOOLS = READ_ONLY_FILE_TOOLS | {"write_file", "edit_file"}
 
 
 def validate_permission_mode(value):
-    if value not in PERMISSION_MODES:
+    if not isinstance(value, str) or value not in PERMISSION_MODES:
         raise ValueError("Invalid task permission mode")
     return value
+
+
+def preferred_permission_mode():
+    from utilities.config import config
+
+    value = config.get("task_agent.permission_mode")
+    return value if isinstance(value, str) and value in PERMISSION_MODES else None
+
+
+def save_preferred_permission_mode(value):
+    from utilities.config import config
+
+    mode = validate_permission_mode(value)
+    config.save("task_agent.permission_mode", mode)
+    return mode
 
 
 def outside_workspace(workspace: Path, raw) -> bool:

@@ -172,6 +172,12 @@ class TaskAgentAPI:
     def task_context(self, payload):
         return _call(lambda: task_agent_service().task_context(payload))
 
+    def task_inspector(self, payload):
+        return _call(lambda: task_agent_service().task_inspector(payload))
+
+    def rename_task(self, payload):
+        return _call(lambda: task_agent_service().rename_task(payload))
+
     def compact_context(self, payload):
         return _call(lambda: task_agent_service().compact_context(payload))
 
@@ -186,7 +192,17 @@ class TaskAgentAPI:
         return _call(lambda: task_agent_service().workflow_feedback(payload))
 
     def profiles(self, payload):
-        return _call(lambda: {"agents": task_agent_service().list_profiles()})
+        from task_agent.permissions import preferred_permission_mode
+        return _call(lambda: {
+            "agents": task_agent_service().list_profiles(),
+            "preferred_permission_mode": preferred_permission_mode(),
+        })
+
+    def set_permission_preference(self, payload):
+        from task_agent.permissions import save_preferred_permission_mode
+        return _call(lambda: {
+            "permission_mode": save_preferred_permission_mode((payload or {}).get("permission_mode")),
+        })
 
     def profile(self, payload):
         return _call(lambda: task_agent_service().get_profile(payload.get("agent_id")))

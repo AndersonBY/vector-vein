@@ -1,57 +1,161 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { theme } from 'ant-design-vue'
-import { use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { BarChart, CustomChart, PieChart } from 'echarts/charts'
-import { DataZoomComponent, GraphicComponent, GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
-import { graphic } from 'echarts/core'
-import VChart from 'vue-echarts'
+import { message as notice } from 'ant-design-vue'
+import { v4 as uuidv4 } from 'uuid'
 import IconButton from '@/components/IconButton.vue'
 import {
-  Caution, CheckOne, Close, Data, Info, Left, LoadingFour,
-  MindMapping, RadarThree, Refresh, Right, Robot, Time, Timeline, Tool,
+  Caution,
+  CheckOne,
+  Close,
+  Code,
+  Copy,
+  Data,
+  Info,
+  Left,
+  MindMapping,
+  OffScreenOne,
+  RadarThree,
+  Refresh,
+  Right,
+  Search,
+  Setting,
+  Time,
+  Timeline,
 } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
 import { formatTaskTime } from '@/utils/taskAgentPresentation'
 import {
-  INSPECTOR_CONTEXT_COLORS,
   buildTaskInsightSummary,
   formatInspectorCompact,
   formatInspectorDuration,
   toolStatusKey,
 } from '@/utils/taskAgentTimeline'
+import {
+  ALL_CONTEXT_CATEGORIES,
+  CONTEXT_COLORS,
+  buildCompactionComparisons,
+  buildFallbackCompactionsFromDetail,
+  buildFallbackRequestsFromDetail,
+  compactionThresholds,
+  computeCategoryDiff,
+  computeRequestDeltas,
+  contextDistribution,
+  createInspectorTranslator,
+  estimatedInput,
+  inputUsage,
+  requestKeyOf,
+} from './inspector/overview.js'
+import TaskInspectorTrend from './inspector/TaskInspectorTrend.vue'
+import TaskInspectorComposition from './inspector/TaskInspectorComposition.vue'
+import TaskInspectorTiming from './inspector/TaskInspectorTiming.vue'
+import WorkspaceSubtaskTree from './components/WorkspaceSubtaskTree.vue'
 
-use([CanvasRenderer, BarChart, CustomChart, PieChart, DataZoomComponent, GridComponent, TooltipComponent, MarkLineComponent, GraphicComponent])
+const SETTINGS_STORAGE_KEY = 'vv.taskInspector.settings.v1'
 
 const props = defineProps({
   detail: { type: Object, default: null },
   task: { type: Object, default: null },
   active: { type: Boolean, default: true },
+  contextSnapshot: { type: Object, default: null },
+  contextLoading: { type: Boolean, default: false },
+  inspectorData: { type: Object, default: null },
 })
-const emit = defineEmits(['refresh', 'open-tool', 'open-subtask'])
+
+const emit = defineEmits([
+  'refresh',
+  'refresh-context',
+  'compact',
+  'open-tool',
+  'open-subtask',
+  'open-turn',
+])
 
 const { t, te, locale } = useI18n()
-const { token } = theme.useToken()
-const tr = (key, values) => t(`workspace.taskAgentSpace.task_insight_${key}`, values || {})
+const tr = createInspectorTranslator(t, te, locale)
 
+function readSavedSettings() {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { showThreshold: true, showMarkers: true }
+  }
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}')
+    return {
+      showThreshold: parsed.showThreshold !== false,
+      showMarkers: parsed.showMarkers !== false,
+    }
+  } catch {
+    return { showThreshold: true, showMarkers: true }
+  }
+}
+
+function writeSavedSettings(next) {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+const savedSettings = readSavedSettings()
 const activeTab = ref('overview')
-const contextPayload = ref(null)
-const contextLoading = ref(false)
-const contextError = ref(false)
-const readAt = ref(new Date().toISOString())
+const showThreshold = ref(savedSettings.showThreshold)
+const showMarkers = ref(savedSettings.showMarkers)
+const settingsOpen = ref(false)
 const infoOpen = ref(false)
 
+watch([showThreshold, showMarkers], ([nextThreshold, nextMarkers]) => {
+  writeSavedSettings({ showThreshold: nextThreshold, showMarkers: nextMarkers })
+})
+
+function resetSettings() {
+  showThreshold.value = true
+  showMarkers.value = true
+}
+
+const contextPayload = ref(null)
+const internalContextLoading = ref(false)
+const contextError = ref(false)
+
+const inspectorPayload = ref(null)
+const inspectorLoading = ref(false)
+const inspectorError = ref(false)
+const readAt = ref(new Date().toISOString())
+
+// Manual compaction state for Context tab top bar
+const compacting = ref(false)
+const compactionFeedback = ref('')
+
+// Overview & Trend state
 const trendMode = ref('total')
-const cycleChartMode = ref('activity')
+const chartRange = ref(null)
 const sidebarSearch = ref('')
 const selectedKey = ref('')
+const selectedCycleKey = ref('')
+const activeCompactionId = ref('')
+const compactionDismissed = ref(false)
 
+// Context Workbench state
+const compareEnabled = ref(false)
+const customBaselineKey = ref('')
+const contextCategoryFilter = ref('all')
+const contextItemSearch = ref('')
+const openContextItems = ref([])
+
+// Raw Messages Drawer state
+const rawDrawerOpen = ref(false)
+const rawDetailCache = ref({})
+const rawLoading = ref(false)
+const rawError = ref(false)
+
+// Timeline state
 const eventFilter = ref('all')
 const eventSearch = ref('')
 const cycleFilter = ref(null)
 const selectedEvent = ref(null)
+
+// Agents state
 const selectedAgentId = ref('')
 
 const navs = [
@@ -62,23 +166,87 @@ const navs = [
   { id: 'timing', icon: Time },
 ]
 
-const summary = computed(() => buildTaskInsightSummary(props.detail, props.task, contextPayload.value))
+const activeTask = computed(() => props.task || props.detail?.task || null)
+const taskId = computed(() => activeTask.value?.tid || props.detail?.task?.tid || '')
+const effectiveContextPayload = computed(() => props.contextSnapshot || contextPayload.value)
+const effectiveInspector = computed(() => props.inspectorData || inspectorPayload.value)
+const isContextBusy = computed(() => Boolean(props.contextLoading || internalContextLoading.value))
+const isAnyLoading = computed(() => Boolean(isContextBusy.value || inspectorLoading.value))
+
+const summary = computed(() => buildTaskInsightSummary(props.detail, activeTask.value, effectiveContextPayload.value))
+
+// Normalized requests & compactions (backend task_inspector preferred, honest detail.timeline fallback)
+const allRequests = computed(() => {
+  const backendReqs = effectiveInspector.value?.requests
+  if (Array.isArray(backendReqs) && backendReqs.length > 0) {
+    return backendReqs.map((req, idx) => ({
+      ...req,
+      key: requestKeyOf(req) || `req:${idx + 1}`,
+      seq: req.seq ?? idx + 1,
+    }))
+  }
+  return buildFallbackRequestsFromDetail(props.detail)
+})
+
+const allCompactions = computed(() => {
+  const backendComps = effectiveInspector.value?.compactions
+  if (Array.isArray(backendComps) && backendComps.length > 0) {
+    return backendComps
+  }
+  return buildFallbackCompactionsFromDetail(props.detail, allRequests.value)
+})
+
+const dataSource = computed(() => {
+  const src = effectiveInspector.value?.source
+  if (src === 's1_ledger' || src === 'events') return src
+  return allRequests.value.length > 0 ? 'events' : 'none'
+})
+
+const primaryRequests = computed(() => computeRequestDeltas(allRequests.value))
+const hasRequestSeries = computed(() => primaryRequests.value.length > 0)
+
+const compactionComparisons = computed(() => buildCompactionComparisons(allRequests.value, allCompactions.value))
+const comparableCompactions = computed(() => compactionComparisons.value.filter(item => item.comparable))
+
+const activeCompaction = computed(() => {
+  if (activeCompactionId.value) {
+    return compactionComparisons.value.find(item => item.id === activeCompactionId.value) || null
+  }
+  if (!compactionDismissed.value && comparableCompactions.value.length > 0) {
+    return comparableCompactions.value.at(-1) || null
+  }
+  return null
+})
+
+const effectiveContextWindow = computed(() => (
+  effectiveInspector.value?.context_window
+  ?? summary.value.context.window
+  ?? null
+))
+
+const effectiveThresholds = computed(() => compactionThresholds({
+  compactionThreshold: summary.value.context.compactionThreshold,
+  effectiveWindow: effectiveContextWindow.value && summary.value.context.outputReserve
+    ? Math.max(0, effectiveContextWindow.value - summary.value.context.outputReserve)
+    : null,
+  contextWindow: effectiveContextWindow.value,
+}))
 
 const canLoadContext = computed(() => (
-  Boolean(props.task?.tid)
+  Boolean(taskId.value)
   && !props.detail?.archived
   && !props.detail?.start_pending
-  && props.task?.status !== 'PENDING'
+  && activeTask.value?.status !== 'PENDING'
 ))
 
 const contextNoticeKey = computed(() => {
   if (props.detail?.archived) return 'context_archived_note'
-  if (props.detail?.start_pending || props.task?.status === 'PENDING') return 'context_pending_note'
+  if (props.detail?.start_pending || activeTask.value?.status === 'PENDING') return 'context_pending_note'
   if (contextError.value) return 'context_load_failed'
   return ''
 })
 
-const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
+// Formatting helpers
 const formatCount = value => (typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString(locale.value) : '—')
 const formatCompact = value => formatInspectorCompact(value)
 const formatPercent = ratio => (typeof ratio === 'number' && Number.isFinite(ratio)
@@ -86,6 +254,9 @@ const formatPercent = ratio => (typeof ratio === 'number' && Number.isFinite(rat
   : '—')
 const formatSigned = value => (typeof value === 'number' && Number.isFinite(value)
   ? `${value > 0 ? '+' : value < 0 ? '−' : ''}${formatCompact(Math.abs(value))}`
+  : '—')
+const formatSignedCount = value => (typeof value === 'number' && Number.isFinite(value)
+  ? `${value > 0 ? '+' : value < 0 ? '−' : ''}${formatCount(Math.abs(value))}`
   : '—')
 const formatStamp = value => {
   if (!value) return '—'
@@ -201,327 +372,376 @@ const noteworthySubtitle = item => {
   return parts.filter(Boolean).join(' · ')
 }
 
-// Explorer selection (per-request if available, otherwise per-cycle).
-const explorerItems = computed(() => (
-  summary.value.hasPerRequestSeries ? summary.value.modelRequests : summary.value.cycleRows
+// Overview KPI rollups (combines summary + task_inspector ledger accurately)
+const kpiRequestCount = computed(() => (
+  hasRequestSeries.value ? primaryRequests.value.length : summary.value.requestCount
 ))
 
-const filteredExplorerItems = computed(() => {
-  const query = sidebarSearch.value.trim().toLowerCase()
-  if (!query) return explorerItems.value
-  if (summary.value.hasPerRequestSeries) {
-    return explorerItems.value.filter(row => (
-      `#${row.seq} ${row.operation || ''} ${row.cycle ?? ''} ${row.error_code || ''}`.toLowerCase().includes(query)
-    ))
+const kpiAuxiliaryCount = computed(() => (
+  allRequests.value.filter(req => req.purpose && req.purpose !== 'primary').length
+))
+
+const kpiCumulativeInput = computed(() => {
+  if (summary.value.usage.inputTokens !== null) return summary.value.usage.inputTokens
+  const measured = allRequests.value.map(req => inputUsage(req).input).filter(v => v !== null)
+  return measured.length ? measured.reduce((sum, v) => sum + v, 0) : null
+})
+
+const kpiCumulativeOutput = computed(() => {
+  if (summary.value.usage.outputTokens !== null) return summary.value.usage.outputTokens
+  const measured = allRequests.value.map(req => inputUsage(req).output).filter(v => v !== null)
+  return measured.length ? measured.reduce((sum, v) => sum + v, 0) : null
+})
+
+const latestPrimaryRequest = computed(() => primaryRequests.value.at(-1) || null)
+
+const kpiLatestContext = computed(() => {
+  if (latestPrimaryRequest.value) {
+    const dist = latestPrimaryRequest.value.distribution
+    if (dist && dist.total > 0) {
+      return {
+        tokens: dist.total,
+        source: dist.reported ? 'provider' : 'estimate',
+      }
+    }
   }
-  return explorerItems.value.filter(row => {
+  return {
+    tokens: summary.value.context.latestTokens,
+    source: summary.value.context.latestSource,
+  }
+})
+
+const kpiCompactionCount = computed(() => {
+  const fromLedger = allCompactions.value.filter(c => c.status === 'completed').length
+  return Math.max(fromLedger, summary.value.context.completedCompactionCount)
+})
+
+const kpiWallMs = computed(() => (
+  props.detail?.timing?.task_wall_ms ?? summary.value.timing.wallMs
+))
+
+// Overview explorer selection (requests preferred, cycle rows fallback)
+const filteredPrimaryRequests = computed(() => {
+  const q = sidebarSearch.value.trim().toLowerCase()
+  if (!q) return primaryRequests.value
+  return primaryRequests.value.filter(row => (
+    `#${row.seq} ${row.model || ''} ${row.cycle ?? ''} ${row.error_code || ''} ${formatClock(row.started_at)}`.toLowerCase().includes(q)
+  ))
+})
+
+const filteredCycleRows = computed(() => {
+  const q = sidebarSearch.value.trim().toLowerCase()
+  if (!q) return summary.value.cycleRows
+  return summary.value.cycleRows.filter(row => {
     const toolNames = row.entries.filter(item => item.kind === 'tool').map(item => `${toolLabel(item)} ${item.tool_name || ''}`).join(' ')
-    return `${row.cycle} ${tr('cycle_number', { cycle: row.cycle })} ${toolNames}`.toLowerCase().includes(query)
+    return `${row.cycle} ${tr('cycle_number', { cycle: row.cycle })} ${toolNames}`.toLowerCase().includes(q)
   })
 })
 
-watch(explorerItems, rows => {
+watch(allRequests, rows => {
   if (!rows.length) {
     selectedKey.value = ''
     return
   }
-  if (!rows.some(row => row.id === selectedKey.value)) {
-    selectedKey.value = rows.at(-1).id
+  if (!rows.some(row => requestKeyOf(row) === selectedKey.value)) {
+    const lastPrimary = primaryRequests.value.at(-1)
+    selectedKey.value = lastPrimary ? requestKeyOf(lastPrimary) : requestKeyOf(rows.at(-1))
   }
 }, { immediate: true })
 
-const selectedExplorerIndex = computed(() => explorerItems.value.findIndex(row => row.id === selectedKey.value))
-const selectedExplorerItem = computed(() => (
-  selectedExplorerIndex.value >= 0 ? explorerItems.value[selectedExplorerIndex.value] : explorerItems.value.at(-1) || null
+watch(() => summary.value.cycleRows, rows => {
+  if (!rows.length) {
+    selectedCycleKey.value = ''
+    return
+  }
+  if (!rows.some(row => row.id === selectedCycleKey.value)) {
+    selectedCycleKey.value = rows.at(-1).id
+  }
+}, { immediate: true })
+
+const selectedPrimaryIndex = computed(() => primaryRequests.value.findIndex(row => requestKeyOf(row) === selectedKey.value))
+const selectedPrimaryRequest = computed(() => (
+  selectedPrimaryIndex.value >= 0
+    ? primaryRequests.value[selectedPrimaryIndex.value]
+    : latestPrimaryRequest.value
 ))
 
-const stepExplorer = delta => {
-  const next = selectedExplorerIndex.value + delta
-  if (next >= 0 && next < explorerItems.value.length) {
-    selectedKey.value = explorerItems.value[next].id
+const selectedCycleIndex = computed(() => summary.value.cycleRows.findIndex(row => row.id === selectedCycleKey.value))
+const selectedCycleRow = computed(() => (
+  selectedCycleIndex.value >= 0
+    ? summary.value.cycleRows[selectedCycleIndex.value]
+    : summary.value.cycleRows.at(-1) || null
+))
+
+function stepOverviewSelection(delta) {
+  if (hasRequestSeries.value) {
+    const next = selectedPrimaryIndex.value + delta
+    if (next >= 0 && next < primaryRequests.value.length) {
+      selectedKey.value = requestKeyOf(primaryRequests.value[next])
+    }
+    return
+  }
+  const next = selectedCycleIndex.value + delta
+  if (next >= 0 && next < summary.value.cycleRows.length) {
+    selectedCycleKey.value = summary.value.cycleRows[next].id
   }
 }
 
-const hasCycleDurationData = computed(() => summary.value.cycleRows.some(row => row.toolDurationMs !== null))
-
-watch(hasCycleDurationData, hasData => {
-  if (!hasData && cycleChartMode.value === 'duration') cycleChartMode.value = 'activity'
-})
-
-// ECharts option for Overview Trend Chart (Per-Request Token Trend OR Per-Cycle Execution Activity).
-const trendOption = computed(() => {
-  const mutedColor = token.value.colorTextSecondary || '#82909a'
-  const lineColor = token.value.colorBorderSecondary || '#e4e8eb'
-  const accentColor = token.value.colorPrimary || '#469ab5'
-
-  if (summary.value.hasPerRequestSeries) {
-    const rows = summary.value.modelRequests
-    const isDelta = trendMode.value === 'delta'
-    const selectedIndex = rows.findIndex(row => row.id === selectedKey.value)
-    const threshold = summary.value.context.compactionThreshold
-    const series = isDelta
-      ? [{
-          id: 'request-delta',
-          name: tr('trend_delta'),
-          type: 'bar',
-          barMaxWidth: 30,
-          data: rows.map(row => ({
-            value: row.delta,
-            itemStyle: {
-              color: row.delta != null && row.delta < 0
-                ? INSPECTOR_CONTEXT_COLORS.modelDeltaNegative
-                : INSPECTOR_CONTEXT_COLORS.modelDeltaPositive,
-              opacity: row.id === selectedKey.value ? 1 : 0.72,
-            },
-          })),
-        }]
-      : [{
-          id: 'request-input',
-          name: tr('input_tokens'),
-          type: 'bar',
-          barMaxWidth: 30,
-          data: rows.map(row => ({
-            value: row.inputTokens,
-            itemStyle: {
-              color: row.failed ? INSPECTOR_CONTEXT_COLORS.toolError : INSPECTOR_CONTEXT_COLORS.modelInput,
-              opacity: row.id === selectedKey.value ? 1 : 0.72,
-            },
-          })),
-        }]
-
-    const markLines = []
-    if (selectedIndex >= 0) {
-      markLines.push({
-        xAxis: selectedIndex,
-        lineStyle: { color: accentColor, type: 'solid' },
-        label: { formatter: `#${rows[selectedIndex].seq}`, color: accentColor, position: 'end', fontSize: 10 },
-      })
-    }
-    if (!isDelta && threshold) {
-      markLines.push({
-        yAxis: threshold,
-        lineStyle: { color: INSPECTOR_CONTEXT_COLORS.summary, type: 'dashed' },
-        label: { formatter: `${tr('compaction_threshold')} ${formatCompact(threshold)}`, position: 'insideEndTop', color: INSPECTOR_CONTEXT_COLORS.summary, fontSize: 10 },
-      })
-    }
-    if (markLines.length) series[0].markLine = { z: 1, symbol: 'none', data: markLines }
-
-    return {
-      animation: false,
-      textStyle: { fontFamily: 'inherit' },
-      grid: { left: 48, right: 16, top: 28, bottom: 32 },
-      tooltip: {
-        trigger: 'axis',
-        axisPointer: { type: 'shadow' },
-        backgroundColor: '#25282b',
-        borderWidth: 0,
-        textStyle: { color: '#fff', fontSize: 11 },
-        formatter: params => {
-          const idx = params?.[0]?.dataIndex
-          const row = rows[idx]
-          if (!row) return ''
-          return `<div style="min-width:170px">
-            <div style="font-weight:600;margin-bottom:6px">#${row.seq} · ${escapeHtml(row.operation || tr('requests'))}</div>
-            <div>${escapeHtml(tr('input_tokens'))}: <b>${formatCount(row.inputTokens)}</b></div>
-            <div>${escapeHtml(tr('output_tokens'))}: <b>${formatCount(row.outputTokens)}</b></div>
-            ${row.cacheReadTokens != null ? `<div>${escapeHtml(tr('cache_tokens'))}: <b>${formatCount(row.cacheReadTokens)}</b></div>` : ''}
-            ${row.delta != null ? `<div>${escapeHtml(tr('trend_delta'))}: <b>${formatSigned(row.delta)}</b></div>` : ''}
-          </div>`
-        },
-      },
-      xAxis: {
-        type: 'category',
-        data: rows.map(row => `#${row.seq}`),
-        axisLine: { lineStyle: { color: lineColor } },
-        axisLabel: { color: mutedColor, fontSize: 10 },
-      },
-      yAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { color: lineColor, opacity: 0.55 } },
-        axisLabel: { color: mutedColor, fontSize: 10, formatter: value => formatCompact(value) },
-      },
-      series,
-    }
-  }
-
-  // Per-cycle real execution activity chart (when desktop backend only provides aggregate token_usage).
-  const rows = summary.value.cycleRows
-  const selectedIndex = rows.findIndex(row => row.id === selectedKey.value)
-  const isDuration = cycleChartMode.value === 'duration' && hasCycleDurationData.value
-  const series = isDuration
-    ? [{
-        id: 'cycle-duration',
-        name: tr('series_tool_duration'),
-        type: 'bar',
-        barMaxWidth: 30,
-        data: rows.map(row => ({
-          value: row.toolDurationMs ?? 0,
-          itemStyle: {
-            color: row.errorCount > 0 ? INSPECTOR_CONTEXT_COLORS.toolError : INSPECTOR_CONTEXT_COLORS.tools,
-            opacity: row.id === selectedKey.value ? 1 : 0.72,
-          },
-        })),
-      }]
-    : [
-        {
-          id: 'cycle-tool-ok',
-          name: tr('series_tool_ok'),
-          type: 'bar',
-          stack: 'cycle',
-          barMaxWidth: 30,
-          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.toolSuccess },
-          data: rows.map(row => ({ value: row.toolSuccessCount + row.toolRunningCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
-        },
-        {
-          id: 'cycle-error',
-          name: tr('series_tool_error'),
-          type: 'bar',
-          stack: 'cycle',
-          barMaxWidth: 30,
-          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.toolError },
-          data: rows.map(row => ({ value: row.errorCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.8 } })),
-        },
-        {
-          id: 'cycle-sub-agent',
-          name: tr('series_sub_agent'),
-          type: 'bar',
-          stack: 'cycle',
-          barMaxWidth: 30,
-          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.subAgent },
-          data: rows.map(row => ({ value: row.subAgentCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
-        },
-        {
-          id: 'cycle-compaction',
-          name: tr('series_compaction'),
-          type: 'bar',
-          stack: 'cycle',
-          barMaxWidth: 30,
-          itemStyle: { color: INSPECTOR_CONTEXT_COLORS.compaction },
-          data: rows.map(row => ({ value: row.compactionCount, itemStyle: { opacity: row.id === selectedKey.value ? 1 : 0.74 } })),
-        },
-      ]
-
-  if (selectedIndex >= 0 && series[0]) {
-    series[0].markLine = {
-      z: 1,
-      symbol: 'none',
-      data: [{
-        xAxis: selectedIndex,
-        lineStyle: { color: accentColor, type: 'solid' },
-        label: { formatter: tr('cycle_number', { cycle: rows[selectedIndex].cycle }), color: accentColor, position: 'end', fontSize: 10 },
-      }],
-    }
-  }
-
-  return {
-    animation: false,
-    textStyle: { fontFamily: 'inherit' },
-    grid: { left: 44, right: 16, top: 28, bottom: 32 },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-      backgroundColor: '#25282b',
-      borderWidth: 0,
-      textStyle: { color: '#fff', fontSize: 11 },
-      formatter: params => {
-        const idx = params?.[0]?.dataIndex
-        const row = rows[idx]
-        if (!row) return ''
-        return `<div style="min-width:170px">
-          <div style="font-weight:600;margin-bottom:6px">${escapeHtml(tr('cycle_number', { cycle: row.cycle }))} · ${escapeHtml(formatClock(row.startedAt))}</div>
-          <div>${escapeHtml(tr('tool_count'))}: <b>${row.toolCount}</b> (${escapeHtml(tr('series_tool_ok'))} ${row.toolSuccessCount})</div>
-          ${row.errorCount ? `<div>${escapeHtml(tr('series_tool_error'))}: <b>${row.errorCount}</b></div>` : ''}
-          ${row.subAgentCount ? `<div>${escapeHtml(tr('series_sub_agent'))}: <b>${row.subAgentCount}</b></div>` : ''}
-          ${row.compactionCount ? `<div>${escapeHtml(tr('series_compaction'))}: <b>${row.compactionCount}</b></div>` : ''}
-          ${row.toolDurationMs != null ? `<div>${escapeHtml(tr('series_tool_duration'))}: <b>${escapeHtml(formatDuration(row.toolDurationMs))}</b></div>` : ''}
-        </div>`
-      },
-    },
-    xAxis: {
-      type: 'category',
-      data: rows.map(row => `#${row.cycle}`),
-      axisLine: { lineStyle: { color: lineColor } },
-      axisLabel: { color: mutedColor, fontSize: 10 },
-    },
-    yAxis: {
-      type: 'value',
-      minInterval: isDuration ? undefined : 1,
-      splitLine: { lineStyle: { color: lineColor, opacity: 0.55 } },
-      axisLabel: {
-        color: mutedColor,
-        fontSize: 10,
-        formatter: value => (isDuration ? formatDuration(value) : String(value)),
-      },
-    },
-    series,
-  }
-})
-
-const onTrendClick = event => {
-  if (event?.componentType !== 'series') return
-  const row = explorerItems.value[event.dataIndex]
-  if (row) selectedKey.value = row.id
+function selectRequestAndInspect(key, category = 'all') {
+  if (key) selectedKey.value = key
+  contextCategoryFilter.value = category
+  activeTab.value = 'context'
 }
 
-// ECharts Donut option for Context Composition (real task_context estimates.parts).
-const compositionOption = computed(() => {
+function onCompositionCategorySelect(category) {
+  contextCategoryFilter.value = category || 'all'
+  activeTab.value = 'context'
+}
+
+function openCompactionComparison(comparison) {
+  if (!comparison) return
+  activeCompactionId.value = comparison.id
+  compactionDismissed.value = false
+  if (comparison.afterKey) selectedKey.value = comparison.afterKey
+  activeTab.value = 'overview'
+}
+
+function dismissCompactionComparison() {
+  activeCompactionId.value = ''
+  compactionDismissed.value = true
+}
+
+function compareCompactionInContext(comparison) {
+  if (!comparison) return
+  if (comparison.afterKey) selectedKey.value = comparison.afterKey
+  customBaselineKey.value = comparison.beforeKey || ''
+  compareEnabled.value = Boolean(comparison.beforeKey)
+  contextCategoryFilter.value = 'all'
+  activeTab.value = 'context'
+}
+
+// Context Workbench computed state
+const selectedWorkbenchRequest = computed(() => (
+  allRequests.value.find(row => requestKeyOf(row) === selectedKey.value)
+  || allRequests.value.at(-1)
+  || null
+))
+
+const defaultPreviousRequest = computed(() => {
+  const current = selectedWorkbenchRequest.value
+  if (!current) return null
+  const primary = primaryRequests.value
+  const primaryIdx = primary.findIndex(row => requestKeyOf(row) === requestKeyOf(current))
+  if (primaryIdx > 0) return primary[primaryIdx - 1]
+  const allIdx = allRequests.value.findIndex(row => requestKeyOf(row) === requestKeyOf(current))
+  return allIdx > 0 ? allRequests.value[allIdx - 1] : null
+})
+
+const baselineRequest = computed(() => {
+  if (!compareEnabled.value) return null
+  if (customBaselineKey.value) {
+    const found = allRequests.value.find(row => requestKeyOf(row) === customBaselineKey.value)
+    if (found && requestKeyOf(found) !== requestKeyOf(selectedWorkbenchRequest.value)) return found
+  }
+  return defaultPreviousRequest.value
+})
+
+const selectedWorkbenchDist = computed(() => contextDistribution(selectedWorkbenchRequest.value))
+const selectedWorkbenchUsage = computed(() => inputUsage(selectedWorkbenchRequest.value))
+
+const selectedCacheRate = computed(() => {
+  const u = selectedWorkbenchUsage.value
+  if (u.input !== null && u.input > 0 && u.cached !== null) {
+    return formatPercent(u.cached / u.input)
+  }
+  return '—'
+})
+
+const workbenchCategoryDiff = computed(() => {
+  if (!baselineRequest.value || !selectedWorkbenchRequest.value) return []
+  return computeCategoryDiff(baselineRequest.value, selectedWorkbenchRequest.value)
+})
+
+const workbenchTotalDelta = computed(() => {
+  if (!baselineRequest.value || !selectedWorkbenchRequest.value) return null
+  const before = contextDistribution(baselineRequest.value).total
+  const after = selectedWorkbenchDist.value.total
+  return after - before
+})
+
+const workbenchCategoryCounts = computed(() => {
+  const counts = { all: 0 }
+  for (const cat of ALL_CONTEXT_CATEGORIES) counts[cat] = 0
+  const items = Array.isArray(selectedWorkbenchRequest.value?.items) ? selectedWorkbenchRequest.value.items : []
+  counts.all = items.length
+  for (const item of items) {
+    const cat = ALL_CONTEXT_CATEGORIES.includes(item.category) ? item.category : 'unclassified'
+    counts[cat] = (counts[cat] || 0) + 1
+  }
+  return counts
+})
+
+const filteredContextItems = computed(() => {
+  const items = Array.isArray(selectedWorkbenchRequest.value?.items) ? selectedWorkbenchRequest.value.items : []
+  const q = contextItemSearch.value.trim().toLowerCase()
+  const catFilter = contextCategoryFilter.value
+  return items.filter(item => {
+    if (catFilter !== 'all' && item.category !== catFilter) return false
+    if (!q) return true
+    const haystack = [
+      item.role,
+      item.category,
+      item.tool_name,
+      item.tool_call_id,
+      item.preview,
+    ].filter(Boolean).join(' ').toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+const workbenchRequestOptions = computed(() => allRequests.value.map(row => ({
+  value: requestKeyOf(row),
+  label: `#${row.seq} · ${row.model || tr('requests')} · ${formatCompact(inputUsage(row).input ?? estimatedInput(row))}`,
+})))
+
+function findToolForContextItem(item) {
+  if (!item) return null
+  if (item.tool_call_id) {
+    const byId = summary.value.tools.find(tool => tool.tool_call_id === item.tool_call_id)
+    if (byId) return byId
+  }
+  if (item.tool_name) {
+    const byName = summary.value.tools.find(tool => tool.tool_name === item.tool_name)
+    if (byName) return byName
+  }
+  return null
+}
+
+// Live Context Meter & Compact action
+const liveContextMeter = computed(() => {
   const ctx = summary.value.context
-  if (!ctx.hasComposition) return null
-  return {
-    animation: false,
-    tooltip: {
-      trigger: 'item',
-      backgroundColor: '#25282b',
-      borderWidth: 0,
-      textStyle: { color: '#fff', fontSize: 11 },
-      formatter: params => {
-        const part = ctx.parts[params.dataIndex]
-        if (!part) return ''
-        return `<div><strong>${escapeHtml(tr(`part_${part.key}`))}</strong><div>${formatCount(part.value)} tokens · ${formatPercent(part.share)}</div></div>`
-      },
-    },
-    series: [{
-      type: 'pie',
-      stillShowZeroSum: false,
-      radius: ['62%', '82%'],
-      center: ['50%', '50%'],
-      label: { show: false },
-      emphasis: { scaleSize: 4 },
-      data: ctx.parts.map(part => ({
-        name: tr(`part_${part.key}`),
-        value: part.value,
-        itemStyle: { color: part.color },
-      })),
-    }],
-    graphic: [
-      {
-        type: 'text',
-        left: 'center',
-        top: '39%',
-        silent: true,
-        style: {
-          text: formatCompact(ctx.compositionTotal),
-          fill: token.value.colorText || '#262626',
-          fontSize: 17,
-          fontWeight: 600,
-        },
-      },
-      {
-        type: 'text',
-        left: 'center',
-        top: '58%',
-        silent: true,
-        style: {
-          text: tr('estimated'),
-          fill: token.value.colorTextSecondary || '#82909a',
-          fontSize: 10,
-        },
-      },
-    ],
+  const used = ctx.latestTokens ?? kpiLatestContext.value.tokens
+  const win = effectiveContextWindow.value
+  const ratio = used !== null && win ? used / win : null
+  const percent = ratio !== null ? Math.max(0, Math.min(100, ratio * 100)) : 0
+  const thresholdPercent = ctx.compactionThreshold && win
+    ? Math.max(0, Math.min(100, (ctx.compactionThreshold / win) * 100))
+    : null
+  return { used, win, ratio, percent, thresholdPercent, contextVersion: ctx.contextVersion }
+})
+
+const canManualCompact = computed(() => (
+  Boolean(taskId.value)
+  && !compacting.value
+  && !props.detail?.archived
+  && activeTask.value?.status !== 'PENDING'
+))
+
+async function triggerCompactContext() {
+  emit('compact')
+  const tid = taskId.value
+  const version = liveContextMeter.value.contextVersion
+  if (!tid || !version || compacting.value) return
+  compacting.value = true
+  compactionFeedback.value = ''
+  try {
+    const res = await taskAgentAPI('compact_context', {
+      task_id: tid,
+      action_id: uuidv4().replaceAll('-', ''),
+      expected_context_version: version,
+    })
+    if (!alive || tid !== taskId.value) return
+    if (res?.status === 200 && res?.data?.compaction?.accepted) {
+      compactionFeedback.value = t('workspace.taskAgentSpace.context_compact_queued')
+      emit('refresh')
+      void loadContext()
+      void loadInspector()
+    } else if (res?.status === 409) {
+      compactionFeedback.value = t('workspace.taskAgentSpace.context_compact_changed')
+      void loadContext()
+    } else {
+      compactionFeedback.value = t('workspace.taskAgentSpace.context_compact_failed')
+    }
+  } catch {
+    if (alive && tid === taskId.value) {
+      compactionFeedback.value = t('workspace.taskAgentSpace.context_compact_failed')
+    }
+  } finally {
+    if (alive && tid === taskId.value) {
+      compacting.value = false
+    }
+  }
+}
+
+// Raw Messages Drawer
+const activeRawDetail = computed(() => {
+  const key = requestKeyOf(selectedWorkbenchRequest.value)
+  if (!key) return null
+  if (effectiveInspector.value?.selected_request_detail?.key === key) {
+    return effectiveInspector.value.selected_request_detail
+  }
+  return rawDetailCache.value[key] || null
+})
+
+const formattedRawJson = computed(() => {
+  if (!activeRawDetail.value) return ''
+  try {
+    return JSON.stringify(activeRawDetail.value, null, 2)
+  } catch {
+    return ''
   }
 })
 
-// Timeline filtering & event inspection.
+let rawSeq = 0
+
+async function openRawMessagesDrawer() {
+  const key = requestKeyOf(selectedWorkbenchRequest.value)
+  if (!key) return
+  rawDrawerOpen.value = true
+  rawError.value = false
+  if (activeRawDetail.value) return
+  if (!taskId.value) return
+  const seq = ++rawSeq
+  const tid = taskId.value
+  rawLoading.value = true
+  try {
+    const response = await taskAgentAPI('task_inspector', { task_id: tid, request_key: key })
+    if (!alive || seq !== rawSeq || taskId.value !== tid) return
+    if (response?.status === 200 && response?.data?.selected_request_detail) {
+      rawDetailCache.value = {
+        ...rawDetailCache.value,
+        [key]: response.data.selected_request_detail,
+      }
+      rawError.value = false
+    } else {
+      rawError.value = true
+    }
+  } catch {
+    if (alive && seq === rawSeq && taskId.value === tid) {
+      rawError.value = true
+    }
+  } finally {
+    if (alive && seq === rawSeq) {
+      rawLoading.value = false
+    }
+  }
+}
+
+async function copyRawJson() {
+  if (!formattedRawJson.value) return
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(formattedRawJson.value)
+      notice.success(tr('copied'))
+    } else {
+      notice.error(tr('copy_failed'))
+    }
+  } catch {
+    notice.error(tr('copy_failed'))
+  }
+}
+
+// Timeline filtering & event inspection
 const eventFilterOptions = computed(() => [
   { value: 'all', label: tr('filter_all') },
   { value: 'tool', label: tr('filter_tool') },
@@ -561,7 +781,7 @@ const filteredTimeline = computed(() => {
   })
 })
 
-const inspectCycleInTimeline = cycle => {
+function inspectCycleInTimeline(cycle) {
   cycleFilter.value = cycle
   eventFilter.value = 'all'
   eventSearch.value = ''
@@ -569,7 +789,16 @@ const inspectCycleInTimeline = cycle => {
   activeTab.value = 'timeline'
 }
 
-const focusNoteworthy = item => {
+function focusNoteworthy(item) {
+  if (item.category === 'compaction') {
+    const matched = compactionComparisons.value.find(comp => (
+      comp.id === item.id || (item.cycle != null && comp.cycle === item.cycle)
+    )) || comparableCompactions.value.at(-1)
+    if (matched) {
+      openCompactionComparison(matched)
+      return
+    }
+  }
   if (item.category === 'tool' && item.entry) {
     selectedEvent.value = item.entry
     cycleFilter.value = item.cycle
@@ -590,6 +819,7 @@ const focusNoteworthy = item => {
   activeTab.value = 'timeline'
 }
 
+// Agents tab helpers
 const selectedAgentLane = computed(() => (
   summary.value.agentLanes.find(lane => lane.id === selectedAgentId.value)
   || summary.value.agentLanes.find(lane => !lane.isParent)
@@ -597,314 +827,37 @@ const selectedAgentLane = computed(() => (
   || null
 ))
 
-const toolBreakdownColors = ['#469ab5', '#6aab9c', '#8c80ac', '#d1a456', '#bd8693', '#647587']
+const agentObservedByParent = computed(() => {
+  const lane = selectedAgentLane.value
+  if (!lane || lane.isParent) return false
+  if (lane.entry?.isRunning) return false
+  return Boolean(lane.finalOutput || lane.error || lane.endedAt)
+})
 
-// Timing waterfall. The timeline is the only source of truth available in the
-// desktop runtime, so bars are created from recorded timestamps and durations.
-const timingGroup = ref('cycles')
-const timingIncludeChildren = ref(true)
-const timingSelectedSpan = ref(null)
-const timingDetailsOpen = ref(false)
-const timingChart = ref(null)
-const timingColors = {
-  task: '#809bb6', cycle: '#a0acb5', llm: '#647587', llm_wait: '#469ab5', llm_stream: '#8c80ac', llm_first_chunk: '#469ab5', llm_after_chunk: '#8c80ac', tool: '#6aab9c', tool_queue: '#b7ad84',
-  assistant: '#469ab5', context: '#d1a456', child: '#82a6a0', error: '#bd8693',
-  cycle_prepare: '#8f9ba5', cycle_tail: '#bd8693', handoff: '#d1a456', startup: '#a0acb5', parallel: '#a098b4', unattributed: '#b2b7bf', async_wait: '#71a3a4',
-}
-const timingTimestamp = value => {
-  if (typeof value === 'number' && Number.isFinite(value)) return value > 1e12 ? value : value * 1000
-  if (typeof value !== 'string' || !value.trim()) return null
-  const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-const timingEntryStart = entry => timingTimestamp(
-  entry?.started_at ?? entry?.start_time ?? entry?.created_at ?? entry?.timestamp,
-)
-const timingEntryDuration = entry => {
-  const value = entry?.duration_ms ?? entry?.durationMs ?? entry?.elapsed_ms
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
-}
-const timingKind = entry => {
-  if (entry?.kind === 'tool') return entryDanger(entry) ? 'error' : 'tool'
-  if (entry?.kind === 'sub_agent') return 'child'
-  if (entry?.kind === 'reasoning') return 'reasoning'
-  if (entry?.kind === 'assistant') return 'assistant'
-  if (['memory_compact_started', 'memory_compact_completed', 'context_compaction_failed'].includes(entry?.kind)) return 'context'
-  if (entry?.kind === 'model_success' || entry?.kind === 'model_failure') return entry.kind === 'model_failure' ? 'error' : 'assistant'
-  return 'cycle'
-}
-const timingTitle = entry => {
-  const kind = timingKind(entry)
-  if (kind === 'tool') return toolLabel(entry)
-  if (kind === 'error') return eventTitle(entry)
-  if (kind === 'reasoning') return tr('timing_reasoning')
-  if (kind === 'assistant') return tr('timing_assistant')
-  if (kind === 'context') return tr('timing_context')
-  if (kind === 'child') return tr('timing_child')
-  return entry?.kind || tr('cycle_timing_table')
-}
-const timingData = computed(() => {
-  const raw = props.detail?.timing
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.segments)) return null
-  const normalizeSpan = (span, index) => {
-    const start = timingTimestamp(span?.start)
-    const end = timingTimestamp(span?.end)
-    if (start === null || end === null || end < start) return null
-    return {
-      ...span,
-      id: span.id || `timing-span:${index}`,
-      start,
-      // Preserve a measured 0 ms span. ECharts gives it a one-pixel hit area
-      // when rendered, while the detail view still reports the real duration.
-      end,
-      confirmed: span.confirmed !== false,
-      title: span.title || tr(`timing_${span.kind}`),
-    }
-  }
-  const spans = (raw.spans || []).map(normalizeSpan).filter(Boolean)
-  const segments = raw.segments.map(normalizeSpan).filter(Boolean)
-  const cycles = (raw.cycles || []).map((cycle, index) => ({
-    ...cycle,
-    cycle_index: cycle.cycle_index ?? cycle.cycle,
-    start: timingTimestamp(cycle.start),
-    end: timingTimestamp(cycle.end),
-    id: cycle.id || `timing-cycle:${index}`,
-  })).filter(cycle => cycle.start !== null && cycle.end !== null && cycle.end >= cycle.start)
-  const requests = Array.isArray(raw.requests) ? raw.requests : []
-  const tools = Array.isArray(raw.tools) ? raw.tools : []
-  const children = Array.isArray(raw.children) ? raw.children : []
-  const origin = timingTimestamp(raw.origin) ?? timingTimestamp(raw.start) ?? segments[0]?.start ?? 0
-  const start = timingTimestamp(raw.start) ?? origin
-  const end = timingTimestamp(raw.end) ?? Math.max(start, ...segments.map(span => span.end), start)
-  return {
-    ...raw,
-    origin,
-    start,
-    end,
-    spans,
-    segments,
-    cycles,
-    requests,
-    tools,
-    children,
-  }
-})
-const timingSpanLabel = span => {
-  if (span?.child) return span.child.title || span.child.agent_name || t('workspace.taskAgentSpace.sub_agent')
-  if (span?.request_id) {
-    const request = timingData.value?.requests.find(item => item.request_id === span.request_id)
-    return request ? `#${request.seq ?? '—'} · ${request.model || tr('requests')}` : tr('requests')
-  }
-  if (span?.execution_id) {
-    const tool = timingData.value?.tools.find(item => item.execution_id === span.execution_id)
-    return tool ? toolLabel(tool) : tr('tool_executions')
-  }
-  return span?.title || (span?.kind ? tr(`timing_${span.kind}`) : tr('timing_waterfall'))
-}
-const timingSourceSpan = span => {
-  if (!span || !timingData.value) return span
-  if (span.sourceSpan) return span.sourceSpan
-  const reference = Array.isArray(span.refs) ? span.refs[0] : span.ref
-  return reference ? timingData.value.spans.find(item => item.id === reference) || span : span
-}
-const timingStages = computed(() => {
-  const totals = timingData.value?.totals
-  if (!totals || typeof totals !== 'object') return []
-  return Object.entries(totals)
-    .filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value > 0)
-    .map(([kind, value]) => ({ kind, value }))
-    .sort((a, b) => b.value - a.value)
-})
-const timingGaps = computed(() => {
-  const spans = [...(timingData.value?.spans || []), ...(timingData.value?.segments || [])]
-  const gapKinds = new Set(['cycle_prepare', 'cycle_tail', 'handoff', 'async_wait', 'tool_queue', 'unattributed', 'startup', 'parallel'])
-  const seen = new Set()
-  return spans.filter(span => gapKinds.has(span.kind)
-    && span.end - span.start >= 1000
-    && !seen.has(span.id) && seen.add(span.id))
-    .sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 8)
-})
-const timingMedian = key => {
-  const values = (timingData.value?.requests || []).map(item => item[key]).filter(value => typeof value === 'number' && Number.isFinite(value)).sort((a, b) => a - b)
-  if (!values.length) return null
-  return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2
-}
-const timingSelectedDetails = computed(() => {
-  const span = timingSelectedSpan.value
-  if (!span || !timingData.value) return null
-  const source = timingSourceSpan(span)
-  if (source.request_id) return timingData.value.requests.find(row => row.request_id === source.request_id) || null
-  if (source.execution_id) return timingData.value.tools.find(row => row.execution_id === source.execution_id) || null
-  return null
-})
-const timingPlot = computed(() => {
-  const data = timingData.value
-  if (data) {
-    const lanes = [tr('timing_main_task')]
-    const laneIds = new Map([['main', 0]])
-    const lane = (key, label) => {
-      if (!laneIds.has(key)) { laneIds.set(key, lanes.length); lanes.push(label) }
-      return laneIds.get(key)
-    }
-    const mainBars = data.segments.map((span, index) => ({ ...span, id: span.id || `segment:${index}`, sourceSpan: timingSourceSpan(span), lane: 0, title: timingSpanLabel(timingSourceSpan(span)) }))
-    const bars = [...mainBars]
-    if (timingGroup.value === 'cycles') {
-      for (const cycle of data.cycles) {
-        const cycleLane = lane(`cycle:${cycle.cycle_index}`, tr('cycle_number', { cycle: cycle.cycle_index }))
-        for (const segment of data.segments) {
-          const start = Math.max(cycle.start, segment.start)
-          const end = Math.min(cycle.end, segment.end)
-          if (end > start) bars.push({ ...segment, id: `${segment.id}:cycle:${cycle.cycle_index}`, sourceSpan: timingSourceSpan(segment), start, end, lane: cycleLane, title: timingSpanLabel(timingSourceSpan(segment)) })
-        }
-      }
-    } else {
-      const requests = new Map(data.requests.map(row => [row.request_id, row]))
-      const tools = new Map(data.tools.map(row => [row.execution_id, row]))
-      for (const span of data.spans) {
-        const request = requests.get(span.request_id)
-        const tool = tools.get(span.execution_id)
-        const key = request ? `request:${request.request_id}` : tool ? `tool:${tool.execution_id}` : `cycle:${span.cycle_index}`
-        const label = request ? `#${request.seq ?? '—'} · ${request.model || tr('requests')}` : tool ? `${tr('cycle_number', { cycle: tool.cycle_index })} · ${toolLabel(tool)}` : `${tr('cycle_number', { cycle: span.cycle_index })} · ${tr('timing_gaps')}`
-        bars.push({ ...span, sourceSpan: timingSourceSpan(span), lane: lane(key, label), title: label })
-      }
-    }
-    if (timingIncludeChildren.value) {
-      for (const child of data.children) {
-        const childStart = timingTimestamp(child.start ?? child.created_at ?? child.started_at)
-        const childEnd = timingTimestamp(child.end ?? child.updated_at ?? child.completed_at ?? child.completed_at)
-        if (childStart === null || childEnd === null || childEnd < childStart) continue
-        const childLane = lane(`child:${child.id || child.child_session_id}`, child.title || child.agent_name || t('workspace.taskAgentSpace.sub_agent'))
-        bars.push({ id: `child:${child.id || child.child_session_id}`, start: childStart, end: childEnd, lane: childLane, kind: 'child', title: child.title || child.agent_name || t('workspace.taskAgentSpace.sub_agent'), child, confirmed: child.confirmed !== false })
-      }
-    }
-    return { origin: data.origin, start: data.start, end: data.end, lanes, bars }
-  }
-  const entries = summary.value.timeline
-    .map((entry, index) => ({ entry, index, start: timingEntryStart(entry), duration: timingEntryDuration(entry) }))
-    .filter(item => item.start !== null)
-    .sort((a, b) => a.start - b.start || a.index - b.index)
-  const taskStart = timingTimestamp(summary.value.timeline[0]?.created_at) ?? timingTimestamp(props.task?.created_at)
-  const activeTaskStart = taskStart ?? entries[0]?.start
-  if (activeTaskStart === undefined || activeTaskStart === null || !entries.length) return { origin: 0, start: 0, end: 0, lanes: [], bars: [] }
-  const cycleMap = new Map()
-  const eventRows = entries.map((item, index) => {
-    const end = item.duration === null ? item.start + 1 : item.start + item.duration
-    const row = { ...item, end: Math.max(item.start + 1, end), kind: timingKind(item.entry), title: timingTitle(item.entry), confirmed: item.duration !== null }
-    if (Number.isFinite(item.entry?.cycle)) {
-      const cycle = Number(item.entry.cycle)
-      const current = cycleMap.get(cycle)
-      if (!current) cycleMap.set(cycle, { cycle, start: item.start, end: row.end, events: [row] })
-      else { current.start = Math.min(current.start, item.start); current.end = Math.max(current.end, row.end); current.events.push(row) }
-    }
-    return row
-  })
-  const lastRecordedEnd = Math.max(...eventRows.map(row => row.end), activeTaskStart + 1)
-  const taskEnd = timingTimestamp(props.task?.updated_at ?? props.task?.complete_time) ?? lastRecordedEnd
-  const end = Math.max(activeTaskStart + 1, taskEnd, lastRecordedEnd)
-  const lanes = [tr('timing_main_task')]
-  const laneIds = new Map([['task', 0]])
-  const lane = (id, label) => {
-    if (!laneIds.has(id)) { laneIds.set(id, lanes.length); lanes.push(label) }
-    return laneIds.get(id)
-  }
-  const bars = [{ id: 'task', start: activeTaskStart, end, lane: 0, kind: 'task', title: tr('timing_main_task'), confirmed: Boolean(props.task?.updated_at || props.task?.complete_time) }]
-  if (timingGroup.value === 'cycles') {
-    for (const cycle of [...cycleMap.values()].sort((a, b) => a.cycle - b.cycle)) {
-      const cycleLane = lane(`cycle:${cycle.cycle}`, tr('cycle_number', { cycle: cycle.cycle }))
-      for (const item of cycle.events) bars.push({ ...item, id: `${item.entry.id || item.index}:cycle`, lane: cycleLane })
-    }
-  } else {
-    for (const item of eventRows) {
-      const entry = item.entry
-      const key = `${entry.kind}:${entry.id || item.index}`
-      bars.push({ ...item, id: key, lane: lane(key, item.title) })
-    }
-  }
-  if (timingIncludeChildren.value) {
-    for (const child of summary.value.subtasks) {
-      const childStart = timingTimestamp(child.created_at)
-      if (childStart === null) continue
-      const childEnd = timingTimestamp(child.updated_at ?? child.completed_at) ?? (child.isRunning ? Date.now() : childStart + 1)
-      if (childEnd < childStart) continue
-      const childLane = lane(`child:${child.child_session_id || child.id}`, child.title || t('workspace.taskAgentSpace.sub_agent'))
-      bars.push({ id: `child:${child.child_session_id || child.id}`, start: childStart, end: Math.max(childStart + 1, childEnd), lane: childLane, kind: 'child', title: child.title || t('workspace.taskAgentSpace.sub_agent'), entry: child, confirmed: Boolean(child.updated_at || child.completed_at) })
-    }
-  }
-  return { origin: activeTaskStart, start: activeTaskStart, end, lanes, bars }
-})
-const timingOption = computed(() => {
-  const plot = timingPlot.value
-  if (!plot.bars.length) return {}
-  return {
-    animation: false,
-    grid: { left: 132, right: 24, top: 12, bottom: 64 },
-    tooltip: {
-      trigger: 'item',
-      confine: true,
-      formatter: params => {
-        const span = plot.bars[params.dataIndex]
-        if (!span) return ''
-        const status = span.confirmed ? formatDuration(span.end - span.start) : tr('timing_unmeasured')
-        return `<strong>${escapeHtml(span.title)}</strong><br>${escapeHtml(formatClock(span.start))} → ${escapeHtml(formatClock(span.end))}<br>${escapeHtml(status)}`
-      },
-    },
-    xAxis: { type: 'value', min: plot.start - plot.origin, max: Math.max(1, plot.end - plot.origin), axisLabel: { color: token.value.colorTextSecondary, fontSize: 10, formatter: value => formatDuration(value) }, splitLine: { lineStyle: { color: token.value.colorBorderSecondary } } },
-    yAxis: { type: 'category', inverse: true, data: plot.lanes, axisTick: { show: false }, axisLine: { show: false }, axisLabel: { width: 120, overflow: 'truncate', color: token.value.colorTextSecondary, fontSize: 10 } },
-    dataZoom: [{ type: 'slider', xAxisIndex: 0, filterMode: 'weakFilter', bottom: 8, height: 24, showDataShadow: false, borderColor: token.value.colorBorderSecondary, fillerColor: 'rgba(21,158,188,.12)' }, { type: 'slider', yAxisIndex: 0, filterMode: 'weakFilter', right: 0, top: 10, bottom: 64, width: 9, startValue: 0, endValue: Math.min(12, plot.lanes.length - 1), show: plot.lanes.length > 13, showDetail: false }],
-    series: [{ type: 'custom', encode: { x: [1, 2], y: 0 }, data: plot.bars.map(span => [span.lane, span.start - plot.origin, span.end - plot.origin]), renderItem: (params, api) => {
-      const span = plot.bars[params.dataIndex]
-      const left = api.coord([api.value(1), api.value(0)]), right = api.coord([api.value(2), api.value(0)])
-      const height = Math.min(22, api.size([0, 1])[1] * 0.62)
-      const shape = graphic.clipRectByRect({ x: left[0], y: left[1] - height / 2, width: Math.max(1, right[0] - left[0]), height }, params.coordSys)
-      return shape ? { type: 'rect', shape, style: { fill: timingColors[span.kind] || timingColors.cycle, opacity: span.confirmed ? 1 : 0.46, stroke: span.confirmed ? undefined : token.value.colorTextSecondary, lineDash: span.confirmed ? undefined : [3, 2] }, emphasis: { style: { stroke: token.value.colorText, lineWidth: 1.5 } } } : null
-    } }],
-  }
-})
-const timingChartClick = event => {
-  if (event?.componentType !== 'series') return
-  const span = timingPlot.value.bars[event.dataIndex]
-  if (!span) return
-  selectTimingSpan(span)
-}
-const timingRequestSpan = request => {
-  if (!request) return null
-  const existing = timingData.value?.spans.find(span => span.request_id === request.request_id)
-  if (existing) return existing
-  const start = timingTimestamp(request.start ?? request.started_at) ?? timingData.value?.start ?? 0
-  const duration = typeof request.duration_ms === 'number' && Number.isFinite(request.duration_ms) ? request.duration_ms : 1
-  const end = timingTimestamp(request.end ?? request.ended_at) ?? start + Math.max(1, duration)
-  return { id: `request:${request.request_id || request.seq || 'unknown'}`, request_id: request.request_id, kind: 'llm', start, end: Math.max(start + 1, end), confirmed: request.duration_ms != null || request.end != null || request.ended_at != null, title: timingSpanLabel(request) }
-}
-const timingToolEntry = span => {
-  const source = timingSourceSpan(span)
-  return summary.value.tools.find(tool => tool.execution_id === source?.execution_id || tool.tool_call_id === source?.tool_call_id) || timingSelectedDetails.value
-}
-const inspectTimingRequest = request => {
-  selectedKey.value = request?.id || request?.request_id || ''
-  activeTab.value = 'context'
-  timingDetailsOpen.value = false
-}
-const selectTimingSpan = (span, zoom = false) => {
-  if (!span) return
-  timingSelectedSpan.value = span
-  timingDetailsOpen.value = true
-  if (zoom && timingChart.value && timingPlot.value.end > timingPlot.value.start) {
-    timingChart.value.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, startValue: Math.max(timingPlot.value.start, span.start - 500) - timingPlot.value.origin, endValue: Math.min(timingPlot.value.end, span.end + 500) - timingPlot.value.origin })
-  }
+const subtasksForTree = computed(() => summary.value.subtasks.map((child, idx) => ({
+  ...child,
+  title: child.title || child.agent_name || `${t('workspace.taskAgentSpace.sub_agent')} #${idx + 1}`,
+})))
+
+function onSubtaskTreeSelect(subtask) {
+  const id = subtask?.child_session_id || subtask?.task_id || subtask?.id || ''
+  if (id) selectedAgentId.value = id
+  emit('open-subtask', subtask)
 }
 
-// Context fetching with stale-response & unmount protection.
+// API hydration with stale-response & unmount protection
 let alive = true
 let contextSeq = 0
+let inspectorSeq = 0
 
-const loadContext = async () => {
-  const tid = props.task?.tid
-  if (!alive || !tid || !canLoadContext.value) return false
+async function loadContext() {
+  const tid = taskId.value
+  if (!alive || !tid || !canLoadContext.value || props.contextSnapshot) return false
   const seq = ++contextSeq
-  contextLoading.value = true
+  internalContextLoading.value = true
   try {
     const response = await taskAgentAPI('task_context', { task_id: tid })
-    if (!alive || seq !== contextSeq || props.task?.tid !== tid) return false
+    if (!alive || seq !== contextSeq || taskId.value !== tid) return false
     if (response?.status === 200 && response?.data?.context) {
       contextPayload.value = response.data
       contextError.value = false
@@ -914,55 +867,119 @@ const loadContext = async () => {
     contextError.value = true
     return false
   } catch {
-    if (alive && seq === contextSeq && props.task?.tid === tid) {
+    if (alive && seq === contextSeq && taskId.value === tid) {
       contextError.value = true
     }
     return false
   } finally {
     if (alive && seq === contextSeq) {
-      contextLoading.value = false
+      internalContextLoading.value = false
     }
   }
 }
 
-const refreshAll = () => {
-  emit('refresh')
-  readAt.value = new Date().toISOString()
-  if (canLoadContext.value) void loadContext()
+async function loadInspector() {
+  const tid = taskId.value
+  if (!alive || !tid || props.inspectorData) return false
+  const seq = ++inspectorSeq
+  inspectorLoading.value = true
+  try {
+    const response = await taskAgentAPI('task_inspector', { task_id: tid })
+    if (!alive || seq !== inspectorSeq || taskId.value !== tid) return false
+    if (response?.status === 200 && response?.data) {
+      inspectorPayload.value = response.data
+      inspectorError.value = false
+      readAt.value = new Date().toISOString()
+      return true
+    }
+    inspectorError.value = true
+    return false
+  } catch {
+    if (alive && seq === inspectorSeq && taskId.value === tid) {
+      inspectorError.value = true
+    }
+    return false
+  } finally {
+    if (alive && seq === inspectorSeq) {
+      inspectorLoading.value = false
+    }
+  }
 }
 
-watch(() => props.task?.tid, () => {
+function refreshAll() {
+  emit('refresh')
+  emit('refresh-context')
+  readAt.value = new Date().toISOString()
+  if (canLoadContext.value) void loadContext()
+  if (taskId.value) void loadInspector()
+}
+
+watch(selectedKey, () => {
+  openContextItems.value = []
+  rawDrawerOpen.value = false
+  if (customBaselineKey.value === selectedKey.value) {
+    customBaselineKey.value = ''
+  }
+})
+
+watch(taskId, () => {
   contextSeq++
+  inspectorSeq++
+  rawSeq++
   contextPayload.value = null
   contextError.value = false
-  contextLoading.value = false
+  internalContextLoading.value = false
+  inspectorPayload.value = null
+  inspectorError.value = false
+  inspectorLoading.value = false
+  rawDetailCache.value = {}
+  rawDrawerOpen.value = false
   selectedKey.value = ''
+  selectedCycleKey.value = ''
+  chartRange.value = null
+  activeCompactionId.value = ''
+  compactionDismissed.value = false
+  compareEnabled.value = false
+  customBaselineKey.value = ''
+  contextCategoryFilter.value = 'all'
+  contextItemSearch.value = ''
+  openContextItems.value = []
   selectedEvent.value = null
   cycleFilter.value = null
   eventFilter.value = 'all'
   eventSearch.value = ''
   sidebarSearch.value = ''
   selectedAgentId.value = ''
-  timingSelectedSpan.value = null
-  timingDetailsOpen.value = false
-  timingGroup.value = 'cycles'
+  compactionFeedback.value = ''
   readAt.value = new Date().toISOString()
-  if (props.active && canLoadContext.value) void loadContext()
+  if (props.active) {
+    if (canLoadContext.value) void loadContext()
+    if (taskId.value) void loadInspector()
+  }
 }, { immediate: true })
 
 watch(() => props.active, isActive => {
-  if (isActive && canLoadContext.value && !contextPayload.value && !contextLoading.value) {
+  if (!isActive) return
+  if (canLoadContext.value && !contextPayload.value && !internalContextLoading.value) {
     void loadContext()
+  }
+  if (taskId.value && !inspectorPayload.value && !inspectorLoading.value && !props.inspectorData) {
+    void loadInspector()
   }
 })
 
-watch(() => [props.detail?.token_usage?.reported_calls, props.task?.status], () => {
+watch(() => [props.detail?.token_usage?.reported_calls, activeTask.value?.status], () => {
   readAt.value = new Date().toISOString()
-  if (props.active && canLoadContext.value && !contextLoading.value) {
-    const liveCalls = contextPayload.value?.token_usage?.reported_calls ?? -1
-    const nextCalls = props.detail?.token_usage?.reported_calls ?? 0
-    if (!contextPayload.value || nextCalls > liveCalls) {
-      void loadContext()
+  if (!props.active) return
+  const liveCalls = contextPayload.value?.token_usage?.reported_calls ?? -1
+  const nextCalls = props.detail?.token_usage?.reported_calls ?? 0
+  if (canLoadContext.value && !internalContextLoading.value && (!contextPayload.value || nextCalls > liveCalls)) {
+    void loadContext()
+  }
+  if (taskId.value && !inspectorLoading.value && !props.inspectorData) {
+    const loadedCalls = inspectorPayload.value?.requests?.length ?? -1
+    if (!inspectorPayload.value || nextCalls > loadedCalls) {
+      void loadInspector()
     }
   }
 })
@@ -970,20 +987,25 @@ watch(() => [props.detail?.token_usage?.reported_calls, props.task?.status], () 
 onBeforeUnmount(() => {
   alive = false
   contextSeq++
+  inspectorSeq++
+  rawSeq++
 })
 
 defineExpose({
   activeTab,
   summary,
   contextPayload,
-  contextLoading,
+  inspectorPayload,
+  contextLoading: isContextBusy,
   contextError,
   trendMode,
-  cycleChartMode,
   selectedKey,
   eventFilter,
   cycleFilter,
+  showThreshold,
+  showMarkers,
   loadContext,
+  loadInspector,
   refreshAll,
 })
 </script>
@@ -991,16 +1013,25 @@ defineExpose({
 <template>
   <section class="task-inspector" aria-live="polite" data-test="task-inspector">
     <header class="inspector-header">
-      <div class="inspector-mark" aria-hidden="true"><RadarThree :size="20" /></div>
+      <div class="inspector-mark" aria-hidden="true"><RadarThree :size="19" /></div>
       <div class="inspector-heading-main">
-        <h2>{{ tr('title') }}</h2>
-        <p :title="task?.title">{{ task?.title || tr('subtitle') }}</p>
+        <div class="heading-title-row">
+          <h2>{{ tr('title') }}</h2>
+          <span v-if="dataSource !== 'none'" class="source-pill">
+            {{ tr(dataSource === 's1_ledger' ? 'source_s1_ledger' : 'source_events') }}
+          </span>
+        </div>
+        <p :title="activeTask?.title">{{ activeTask?.title || tr('subtitle') }}</p>
       </div>
       <div class="inspector-header-actions">
+        <span class="inspector-freshness vv-mono">{{ tr('read_at', { time: formatClock(readAt) }) }}</span>
         <IconButton size="small" :text="tr('data_info')" :aria-label="tr('data_info')" @click="infoOpen = true">
           <template #icon><Info :size="16" /></template>
         </IconButton>
-        <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="refreshAll">
+        <IconButton size="small" :text="tr('settings_title')" :aria-label="tr('settings_title')" @click="settingsOpen = true">
+          <template #icon><Setting :size="16" /></template>
+        </IconButton>
+        <IconButton size="small" :loading="isAnyLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="refreshAll">
           <template #icon><Refresh :size="16" /></template>
         </IconButton>
       </div>
@@ -1019,224 +1050,332 @@ defineExpose({
         <component :is="item.icon" :size="15" />
         <span>{{ tr(item.id) }}</span>
       </button>
-      <span class="inspector-read-time">{{ tr('read_at', { time: formatClock(readAt) }) }}</span>
     </nav>
 
     <main class="inspector-content">
       <!-- OVERVIEW -->
       <section v-if="activeTab === 'overview'" class="inspector-section" :aria-label="tr('overview')">
-        <div class="inspector-metrics">
+        <div class="inspector-metrics vv-tabular">
           <div>
             <span>{{ tr('duration') }}</span>
-            <strong class="mono">{{ formatDuration(summary.timing.wallMs) }}</strong>
+            <strong class="vv-mono">{{ formatDuration(kpiWallMs) }}</strong>
             <small>{{ tr('wall_clock_detail') }}</small>
           </div>
           <div>
             <span>{{ tr('requests') }}</span>
-            <strong class="mono">{{ formatCount(summary.requestCount) }}</strong>
+            <strong class="vv-mono">{{ formatCount(kpiRequestCount) }}</strong>
             <small>
               {{ formatCount(summary.cycleCount) }} {{ tr('cycles') }}
+              <template v-if="kpiAuxiliaryCount > 0"> · +{{ kpiAuxiliaryCount }}</template>
               <template v-if="summary.usage.cacheMissingCalls > 0"> · {{ t('workspace.taskAgentSpace.context_cache_partial') }}</template>
             </small>
           </div>
           <div>
             <span>{{ tr('cumulative_input') }}</span>
-            <strong class="mono">{{ formatCompact(summary.usage.inputTokens) }}</strong>
+            <strong class="vv-mono">{{ formatCompact(kpiCumulativeInput) }}</strong>
             <small>
-              {{ tr('output_summary', { output: formatCompact(summary.usage.outputTokens) }) }}
+              {{ tr('output_summary', { output: formatCompact(kpiCumulativeOutput) }) }}
               <template v-if="summary.usage.cacheHitRate !== null"> · {{ tr('cache_hit_short', { rate: formatPercent(summary.usage.cacheHitRate) }) }}</template>
             </small>
           </div>
           <div>
             <span>{{ tr('latest_context') }}</span>
-            <strong class="mono">
-              {{ formatCompact(summary.context.latestTokens) }}
-              <small v-if="summary.context.window"> / {{ formatCompact(summary.context.window) }}</small>
+            <strong class="vv-mono">
+              {{ formatCompact(kpiLatestContext.tokens) }}
+              <small v-if="effectiveContextWindow"> / {{ formatCompact(effectiveContextWindow) }}</small>
             </strong>
             <small>
-              {{ summary.context.latestSource === 'estimate' ? tr('current_estimate_source') : summary.context.latestSource === 'last_request' ? tr('last_request_source') : tr('unavailable') }}
-              · {{ tr('compaction_count', { count: summary.context.completedCompactionCount }) }}
+              {{ kpiLatestContext.source === 'provider'
+                ? tr('provider_input')
+                : kpiLatestContext.source === 'estimate'
+                  ? tr('current_estimate_source')
+                  : kpiLatestContext.source === 'last_request'
+                    ? tr('last_request_source')
+                    : tr('unavailable') }}
+              · {{ tr('compaction_count', { count: kpiCompactionCount }) }}
             </small>
           </div>
         </div>
 
-        <div class="overview-facts">
-          <span>{{ tr('cycles') }} <b class="mono">{{ formatCount(summary.cycleCount) }}</b></span>
-          <span>{{ tr('tool_count') }} <b class="mono">{{ formatCount(summary.tools.length) }}</b></span>
-          <span>{{ tr('subtask_count') }} <b class="mono">{{ formatCount(summary.subtasks.length) }}</b></span>
-          <span>{{ tr('failure_count') }} <b class="mono" :class="{ danger: summary.failureCount > 0 }">{{ formatCount(summary.failureCount) }}</b></span>
-          <span v-if="summary.usage.totalTokens !== null">{{ tr('total_tokens') }} <b class="mono">{{ formatCompact(summary.usage.totalTokens) }}</b></span>
+        <div class="overview-facts vv-tabular">
+          <span>{{ tr('cycles') }} <b class="vv-mono">{{ formatCount(summary.cycleCount) }}</b></span>
+          <span>{{ tr('tool_count') }} <b class="vv-mono">{{ formatCount(summary.tools.length) }}</b></span>
+          <span>{{ tr('subtask_count') }} <b class="vv-mono">{{ formatCount(summary.subtasks.length) }}</b></span>
+          <span>{{ tr('failure_count') }} <b class="vv-mono" :class="{ danger: summary.failureCount > 0 }">{{ formatCount(summary.failureCount) }}</b></span>
+          <span v-if="summary.usage.totalTokens !== null">{{ tr('total_tokens') }} <b class="vv-mono">{{ formatCompact(summary.usage.totalTokens) }}</b></span>
+          <span v-if="effectiveInspector?.model || activeTask?.model">Model <b class="vv-mono">{{ effectiveInspector?.model || activeTask?.model }}</b></span>
         </div>
 
-        <div class="overview-explorer" :class="{ 'has-items': explorerItems.length > 0 }">
-          <aside v-if="explorerItems.length" class="overview-sidebar" :aria-label="tr(summary.hasPerRequestSeries ? 'select_request' : 'select_cycle')">
+        <div class="overview-explorer" :class="{ 'has-items': hasRequestSeries || summary.cycleRows.length > 0 }">
+          <aside
+            v-if="hasRequestSeries || summary.cycleRows.length > 0"
+            class="overview-sidebar"
+            :aria-label="tr(hasRequestSeries ? 'select_request' : 'select_cycle')"
+          >
             <div class="overview-sidebar-heading">
-              <strong>{{ tr(summary.hasPerRequestSeries ? 'select_request' : 'select_cycle') }}</strong>
-              <span class="mono">{{ formatCount(explorerItems.length) }}</span>
+              <strong>{{ tr(hasRequestSeries ? 'select_request' : 'select_cycle') }}</strong>
+              <span class="vv-mono">{{ formatCount(hasRequestSeries ? primaryRequests.length : summary.cycleRows.length) }}</span>
             </div>
             <a-input
               v-model:value="sidebarSearch"
               size="small"
               allow-clear
               class="overview-sidebar-search"
-              :placeholder="tr(summary.hasPerRequestSeries ? 'search_requests' : 'search_cycles')"
-              :aria-label="tr(summary.hasPerRequestSeries ? 'search_requests' : 'search_cycles')"
-            />
+              :placeholder="tr(hasRequestSeries ? 'search_requests' : 'search_cycles')"
+              :aria-label="tr(hasRequestSeries ? 'search_requests' : 'search_cycles')"
+            >
+              <template #prefix><Search :size="13" class="search-prefix-icon" /></template>
+            </a-input>
+
             <div class="overview-sidebar-scroll">
-              <button
-                v-for="row in filteredExplorerItems"
-                :key="row.id"
-                type="button"
-                class="overview-sidebar-row"
-                :class="{ selected: selectedKey === row.id }"
-                :aria-current="selectedKey === row.id ? 'true' : undefined"
-                @click="selectedKey = row.id"
-              >
-                <template v-if="summary.hasPerRequestSeries">
+              <template v-if="hasRequestSeries">
+                <button
+                  v-for="row in filteredPrimaryRequests"
+                  :key="row.key"
+                  type="button"
+                  class="overview-sidebar-row"
+                  :class="{ selected: selectedKey === row.key }"
+                  :aria-current="selectedKey === row.key ? 'true' : undefined"
+                  @click="selectedKey = row.key"
+                >
                   <span class="sidebar-row-top">
                     <strong>#{{ row.seq }}</strong>
-                    <span class="mono" :class="{ danger: row.failed }">{{ formatCompact(row.inputTokens) }}</span>
+                    <span class="vv-mono" :class="{ danger: row.outcome === 'failed' }">
+                      {{ formatCompact(row.inputTokens ?? row.estimatedTokens) }}
+                      <em v-if="row.inputTokens === null && row.estimatedTokens !== null" class="est-badge">{{ tr('estimated') }}</em>
+                    </span>
                   </span>
-                  <span class="sidebar-row-sub">{{ row.operation || tr('requests') }}</span>
-                  <span class="sidebar-row-meta">{{ formatClock(row.created_at) }}<template v-if="row.cycle != null"> · {{ tr('cycle_number', { cycle: row.cycle }) }}</template></span>
-                </template>
-                <template v-else>
+                  <span class="sidebar-row-sub">{{ row.model || tr('requests') }}</span>
+                  <span class="sidebar-row-meta vv-mono">
+                    {{ formatClock(row.started_at) }}
+                    <template v-if="row.cycle != null"> · {{ tr('cycle_number', { cycle: row.cycle }) }}</template>
+                  </span>
+                </button>
+                <p v-if="!filteredPrimaryRequests.length" class="inspector-empty compact">{{ tr('no_matching_items') }}</p>
+              </template>
+
+              <template v-else>
+                <button
+                  v-for="row in filteredCycleRows"
+                  :key="row.id"
+                  type="button"
+                  class="overview-sidebar-row"
+                  :class="{ selected: selectedCycleKey === row.id }"
+                  :aria-current="selectedCycleKey === row.id ? 'true' : undefined"
+                  @click="selectedCycleKey = row.id"
+                >
                   <span class="sidebar-row-top">
                     <strong>{{ tr('cycle_number', { cycle: row.cycle }) }}</strong>
-                    <span class="mono" :class="{ danger: row.errorCount > 0 }">
+                    <span class="vv-mono" :class="{ danger: row.errorCount > 0 }">
                       {{ row.toolCount }} {{ tr('tools') }}<template v-if="row.errorCount"> · !{{ row.errorCount }}</template>
                     </span>
                   </span>
-                  <span class="sidebar-row-meta">
+                  <span class="sidebar-row-meta vv-mono">
                     {{ formatClock(row.startedAt) }}
                     <template v-if="row.toolDurationMs != null"> · {{ formatDuration(row.toolDurationMs) }}</template>
                   </span>
-                </template>
-              </button>
-              <p v-if="!filteredExplorerItems.length" class="inspector-empty compact">{{ tr('no_matching_items') }}</p>
+                </button>
+                <p v-if="!filteredCycleRows.length" class="inspector-empty compact">{{ tr('no_matching_items') }}</p>
+              </template>
             </div>
           </aside>
 
           <div class="overview-detail">
-            <!-- Trend chart -->
-            <div class="trend-block">
-              <div class="trend-heading">
-                <div>
-                  <h3>{{ summary.hasPerRequestSeries ? tr('request_trend') : tr('cycle_trend_title') }}</h3>
-                  <p>{{ summary.hasPerRequestSeries ? tr('request_trend_hint') : tr('cycle_trend_hint') }}</p>
-                </div>
-                <a-segmented
-                  v-if="summary.hasPerRequestSeries"
-                  v-model:value="trendMode"
-                  size="small"
-                  :options="[{ label: tr('trend_total'), value: 'total' }, { label: tr('trend_delta'), value: 'delta' }]"
-                />
-                <a-segmented
-                  v-else-if="explorerItems.length && hasCycleDurationData"
-                  v-model:value="cycleChartMode"
-                  size="small"
-                  :options="[{ label: tr('cycle_mode_activity'), value: 'activity' }, { label: tr('cycle_mode_duration'), value: 'duration' }]"
-                />
-              </div>
-
-              <template v-if="explorerItems.length">
-                <VChart
-                  v-if="active"
-                  class="inspector-chart"
-                  :option="trendOption"
-                  autoresize
-                  @click="onTrendClick"
-                />
-                <div v-if="!summary.hasPerRequestSeries && cycleChartMode === 'activity'" class="inspector-legend">
-                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.toolSuccess }"></i>{{ tr('series_tool_ok') }}</span>
-                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.toolError }"></i>{{ tr('series_tool_error') }}</span>
-                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.subAgent }"></i>{{ tr('series_sub_agent') }}</span>
-                  <span><i :style="{ background: INSPECTOR_CONTEXT_COLORS.compaction }"></i>{{ tr('series_compaction') }}</span>
-                </div>
-                <div v-if="!summary.hasPerRequestSeries" class="inspector-notice">
-                  <Info :size="15" />
-                  <span>{{ tr('per_request_unavailable', { calls: formatCount(summary.requestCount ?? 0) }) }}</span>
-                </div>
-              </template>
-              <div v-else class="inspector-notice">
-                <Info :size="15" />
-                <span>{{ tr('per_request_unavailable_no_calls') }}</span>
-              </div>
+            <div class="surface-panel">
+              <TaskInspectorTrend
+                v-model:mode="trendMode"
+                v-model:range="chartRange"
+                :requests="primaryRequests"
+                :cycle-rows="summary.cycleRows"
+                :selected-key="hasRequestSeries ? selectedKey : selectedCycleKey"
+                :thresholds="effectiveThresholds"
+                :compaction-comparisons="compactionComparisons"
+                :show-threshold="showThreshold"
+                :show-markers="showMarkers"
+                :active="active && activeTab === 'overview'"
+                :total-reported-calls="summary.requestCount"
+                @select-request="key => { selectedKey = key }"
+                @select-cycle="id => { selectedCycleKey = id }"
+                @inspect-compaction="openCompactionComparison"
+              />
             </div>
 
-            <!-- Selected item strip -->
-            <div v-if="selectedExplorerItem" class="selected-strip" role="status">
-              <template v-if="summary.hasPerRequestSeries">
-                <strong>#{{ selectedExplorerItem.seq }}</strong>
-                <span>{{ selectedExplorerItem.operation || tr('requests') }}</span>
-                <span class="mono">{{ formatClock(selectedExplorerItem.created_at) }}</span>
-                <span>{{ tr('input_tokens') }} <b class="mono">{{ formatCompact(selectedExplorerItem.inputTokens) }}</b></span>
+            <!-- Selected request/cycle strip -->
+            <div v-if="hasRequestSeries ? selectedPrimaryRequest : selectedCycleRow" class="selected-strip" role="status">
+              <template v-if="hasRequestSeries && selectedPrimaryRequest">
+                <strong class="vv-mono">#{{ selectedPrimaryRequest.seq }}</strong>
+                <span>{{ selectedPrimaryRequest.model || tr('requests') }}</span>
+                <span class="vv-mono">{{ formatClock(selectedPrimaryRequest.started_at) }}</span>
+                <span>
+                  {{ tr(selectedPrimaryRequest.inputTokens !== null ? 'provider_input' : 'estimated_context') }}
+                  <b class="vv-mono">{{ formatCompact(selectedPrimaryRequest.inputTokens ?? selectedPrimaryRequest.estimatedTokens) }}</b>
+                </span>
+                <span v-if="selectedPrimaryRequest.duration_ms != null" class="vv-mono">
+                  {{ formatDuration(selectedPrimaryRequest.duration_ms) }}
+                </span>
               </template>
-              <template v-else>
-                <strong>{{ tr('cycle_number', { cycle: selectedExplorerItem.cycle }) }}</strong>
-                <span class="mono">{{ formatClock(selectedExplorerItem.startedAt) }}</span>
-                <span>{{ tr('tool_count') }} <b class="mono">{{ selectedExplorerItem.toolCount }}</b></span>
-                <span v-if="selectedExplorerItem.errorCount" class="danger">{{ tr('failure_count') }} <b class="mono">{{ selectedExplorerItem.errorCount }}</b></span>
-                <span v-if="selectedExplorerItem.toolDurationMs != null" class="mono">{{ formatDuration(selectedExplorerItem.toolDurationMs) }}</span>
+              <template v-else-if="selectedCycleRow">
+                <strong>{{ tr('cycle_number', { cycle: selectedCycleRow.cycle }) }}</strong>
+                <span class="vv-mono">{{ formatClock(selectedCycleRow.startedAt) }}</span>
+                <span>{{ tr('tool_count') }} <b class="vv-mono">{{ selectedCycleRow.toolCount }}</b></span>
+                <span v-if="selectedCycleRow.errorCount" class="danger">{{ tr('failure_count') }} <b class="vv-mono">{{ selectedCycleRow.errorCount }}</b></span>
+                <span v-if="selectedCycleRow.toolDurationMs != null" class="vv-mono">{{ formatDuration(selectedCycleRow.toolDurationMs) }}</span>
               </template>
+
               <div class="stepper">
-                <IconButton size="small" :disabled="selectedExplorerIndex <= 0" :text="tr('previous_item')" :aria-label="tr('previous_item')" @click="stepExplorer(-1)">
+                <IconButton
+                  size="small"
+                  :disabled="hasRequestSeries ? selectedPrimaryIndex <= 0 : selectedCycleIndex <= 0"
+                  :text="tr('previous_item')"
+                  :aria-label="tr('previous_item')"
+                  @click="stepOverviewSelection(-1)"
+                >
                   <template #icon><Left :size="14" /></template>
                 </IconButton>
-                <IconButton size="small" :disabled="selectedExplorerIndex < 0 || selectedExplorerIndex >= explorerItems.length - 1" :text="tr('next_item')" :aria-label="tr('next_item')" @click="stepExplorer(1)">
+                <IconButton
+                  size="small"
+                  :disabled="hasRequestSeries
+                    ? (selectedPrimaryIndex < 0 || selectedPrimaryIndex >= primaryRequests.length - 1)
+                    : (selectedCycleIndex < 0 || selectedCycleIndex >= summary.cycleRows.length - 1)"
+                  :text="tr('next_item')"
+                  :aria-label="tr('next_item')"
+                  @click="stepOverviewSelection(1)"
+                >
                   <template #icon><Right :size="14" /></template>
                 </IconButton>
               </div>
               <button
                 type="button"
                 class="strip-link"
-                @click="summary.hasPerRequestSeries ? (activeTab = 'context') : inspectCycleInTimeline(selectedExplorerItem.cycle)"
+                @click="hasRequestSeries
+                  ? selectRequestAndInspect(selectedPrimaryRequest?.key)
+                  : inspectCycleInTimeline(selectedCycleRow.cycle)"
               >
-                <span>{{ summary.hasPerRequestSeries ? tr('inspect_context') : tr('view_cycle_events') }}</span>
+                <span>{{ hasRequestSeries ? tr('inspect_context') : tr('view_cycle_events') }}</span>
                 <Right :size="13" />
               </button>
             </div>
 
+            <!-- Compaction Before-vs-After Comparison Card -->
+            <section v-if="activeCompaction && activeCompaction.comparable" class="compaction-comparison surface-panel">
+              <div class="inspector-section-title">
+                <div class="compaction-title-group">
+                  <h3>{{ tr('inspect_compaction') }}</h3>
+                  <span v-if="activeCompaction.savedTokens !== null" class="saved-pill vv-mono" :class="{ positive: activeCompaction.savedTokens > 0 }">
+                    {{ activeCompaction.savedTokens > 0
+                      ? tr('compaction_saved', {
+                          tokens: formatCompact(activeCompaction.savedTokens),
+                          percent: formatPercent(activeCompaction.savedRatio),
+                        })
+                      : formatSigned(activeCompaction.deltaTokens) }}
+                  </span>
+                </div>
+                <IconButton size="small" :text="tr('close_detail')" :aria-label="tr('close_detail')" @click="dismissCompactionComparison">
+                  <template #icon><Close :size="14" /></template>
+                </IconButton>
+              </div>
+
+              <div class="comparison-sides">
+                <div class="comparison-side">
+                  <span class="side-eyebrow">{{ tr('compaction_before') }} · #{{ activeCompaction.beforeRequest.seq }}</span>
+                  <strong class="vv-mono">{{ formatCount(activeCompaction.beforeTokens) }}</strong>
+                  <small class="vv-mono">
+                    {{ tr('cached_input') }} {{ formatCount(inputUsage(activeCompaction.beforeRequest).cached) }}
+                    · {{ tr('uncached_input') }} {{ formatCount(inputUsage(activeCompaction.beforeRequest).uncached) }}
+                  </small>
+                  <div class="inspector-composition" aria-hidden="true">
+                    <span
+                      v-for="cat in activeCompaction.beforeDistribution.categories"
+                      :key="cat"
+                      :style="{
+                        width: `${activeCompaction.beforeDistribution.total > 0 ? ((activeCompaction.beforeDistribution.parts[cat] || 0) / activeCompaction.beforeDistribution.total) * 100 : 0}%`,
+                        background: CONTEXT_COLORS[cat],
+                      }"
+                    />
+                  </div>
+                </div>
+                <div class="comparison-side">
+                  <span class="side-eyebrow">{{ tr('compaction_after') }} · #{{ activeCompaction.afterRequest.seq }}</span>
+                  <strong class="vv-mono">{{ formatCount(activeCompaction.afterTokens) }}</strong>
+                  <small class="vv-mono">
+                    {{ tr('cached_input') }} {{ formatCount(inputUsage(activeCompaction.afterRequest).cached) }}
+                    · {{ tr('uncached_input') }} {{ formatCount(inputUsage(activeCompaction.afterRequest).uncached) }}
+                  </small>
+                  <div class="inspector-composition" aria-hidden="true">
+                    <span
+                      v-for="cat in activeCompaction.afterDistribution.categories"
+                      :key="cat"
+                      :style="{
+                        width: `${activeCompaction.afterDistribution.total > 0 ? ((activeCompaction.afterDistribution.parts[cat] || 0) / activeCompaction.afterDistribution.total) * 100 : 0}%`,
+                        background: CONTEXT_COLORS[cat],
+                      }"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <p class="compaction-delta-line">
+                {{ tr('adjacent_request_delta') }}:
+                <b class="vv-mono">{{ formatSignedCount(activeCompaction.deltaTokens) }}</b>
+                <template v-if="activeCompaction.replacedMessageCount != null">
+                  · {{ tr('replaced_messages', { count: activeCompaction.replacedMessageCount }) }}
+                </template>
+              </p>
+              <div v-if="activeCompaction.categoryDiff.some(d => d.delta !== 0)" class="compaction-cat-deltas">
+                <span
+                  v-for="row in activeCompaction.categoryDiff.filter(d => d.delta !== 0)"
+                  :key="row.category"
+                  class="compaction-cat-chip"
+                >
+                  <i :style="{ background: row.color }"></i>
+                  <span>{{ tr(`category_${row.category}`) }}</span>
+                  <b class="vv-mono" :class="{ positive: row.delta < 0, danger: row.delta > 0 }">{{ formatSigned(row.delta) }}</b>
+                </span>
+              </div>
+              <p class="inspector-description">{{ tr('adjacent_request_note') }}</p>
+
+              <div class="compaction-card-actions">
+                <a-button size="small" type="primary" ghost @click="compareCompactionInContext(activeCompaction)">
+                  {{ tr('compare_context_details') }}
+                </a-button>
+              </div>
+            </section>
+
             <!-- Overview 2-column grid: Context Composition + Noteworthy Events -->
             <div class="inspector-overview-grid">
-              <section class="overview-column">
+              <section class="overview-column surface-panel">
                 <div class="inspector-section-title">
-                  <h3>{{ tr('context_composition') }}</h3>
-                  <span>{{ summary.context.hasComposition ? tr('estimated') : tr('last_request_source') }}</span>
+                  <h3>
+                    {{ tr('context_composition') }}
+                    <span v-if="selectedPrimaryRequest" class="vv-mono heading-seq">#{{ selectedPrimaryRequest.seq }}</span>
+                  </h3>
+                  <span>
+                    {{ selectedPrimaryRequest?.distribution?.reported
+                      ? tr('provider_input')
+                      : (selectedPrimaryRequest?.distribution?.total > 0 || summary.context.hasComposition)
+                        ? tr('estimated')
+                        : tr('last_request_source') }}
+                  </span>
                 </div>
 
-                <div v-if="summary.context.hasComposition" class="composition-detail">
-                  <VChart
-                    v-if="active && compositionOption"
-                    class="composition-donut"
-                    :option="compositionOption"
-                    autoresize
-                    @click="activeTab = 'context'"
-                  />
-                  <div class="composition-parts">
-                    <button
-                      v-for="part in summary.context.parts"
-                      :key="part.key"
-                      type="button"
-                      class="composition-part"
-                      @click="activeTab = 'context'"
-                    >
-                      <span><i :style="{ background: part.color }"></i>{{ tr(`part_${part.key}`) }}</span>
-                      <span class="mono">{{ formatCount(part.value) }}</span>
-                      <small class="mono">{{ formatPercent(part.share) }}</small>
-                    </button>
-                  </div>
-                </div>
+                <TaskInspectorComposition
+                  v-if="(selectedPrimaryRequest?.distribution?.total > 0) || summary.context.hasComposition"
+                  :request="selectedPrimaryRequest?.distribution?.total > 0 ? selectedPrimaryRequest : null"
+                  :context-snapshot="summary.context"
+                  :active="active && activeTab === 'overview'"
+                  @select-category="onCompositionCategorySelect"
+                />
+
                 <div v-else class="context-fallback">
                   <div class="context-meter">
-                    <span :style="{ width: `${summary.context.clampedPercent ?? 0}%` }" />
+                    <span :style="{ width: `${liveContextMeter.percent}%` }" />
                   </div>
-                  <div class="context-facts">
-                    <span class="mono">{{ formatCompact(summary.context.latestTokens) }} tokens</span>
-                    <span class="mono">
-                      <template v-if="summary.context.window">
-                        {{ formatCompact(summary.context.window) }} {{ tr('context_window') }}
-                        <template v-if="summary.context.usageRatio !== null"> · {{ formatPercent(summary.context.usageRatio) }}</template>
+                  <div class="context-facts vv-mono">
+                    <span>{{ formatCompact(liveContextMeter.used) }} tokens</span>
+                    <span>
+                      <template v-if="liveContextMeter.win">
+                        {{ formatCompact(liveContextMeter.win) }} {{ tr('context_window') }}
+                        <template v-if="liveContextMeter.ratio !== null"> · {{ formatPercent(liveContextMeter.ratio) }}</template>
                       </template>
                       <template v-else>{{ tr('unavailable') }}</template>
                     </span>
@@ -1247,32 +1386,33 @@ defineExpose({
                   </p>
                 </div>
 
-                <div v-if="summary.context.hasComposition && summary.context.window" class="context-window-bar">
-                  <div class="context-meter"><span :style="{ width: `${summary.context.clampedPercent ?? 0}%` }" /></div>
-                  <div class="context-facts">
-                    <span class="mono">{{ formatCompact(summary.context.latestTokens) }} / {{ formatCompact(summary.context.window) }}</span>
-                    <span class="mono">{{ formatPercent(summary.context.usageRatio) }}</span>
+                <div v-if="((selectedPrimaryRequest?.distribution?.total > 0) || summary.context.hasComposition) && effectiveContextWindow" class="context-window-bar">
+                  <div class="context-meter">
+                    <span :style="{ width: `${liveContextMeter.percent}%` }" />
+                  </div>
+                  <div class="context-facts vv-mono">
+                    <span>{{ formatCompact(liveContextMeter.used) }} / {{ formatCompact(effectiveContextWindow) }}</span>
+                    <span>{{ formatPercent(liveContextMeter.ratio) }}</span>
                   </div>
                 </div>
 
-                <!-- Token Usage Facts -->
                 <div class="inspector-section-title sub-heading">
                   <h3>{{ tr('token_usage') }}</h3>
-                  <span class="mono">{{ formatCompact(summary.usage.totalTokens) }}</span>
+                  <span class="vv-mono">{{ formatCompact(summary.usage.totalTokens) }}</span>
                 </div>
                 <dl class="inspector-facts">
-                  <div><dt>{{ tr('input_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.inputTokens) }}</dd></div>
-                  <div><dt>{{ tr('output_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.outputTokens) }}</dd></div>
-                  <div><dt>{{ tr('reasoning_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.reasoningTokens) }}</dd></div>
-                  <div><dt>{{ tr('cache_tokens') }}</dt><dd class="mono">{{ formatCount(summary.usage.cacheReadTokens) }}</dd></div>
-                  <div><dt>{{ tr('cache_hit_rate') }}</dt><dd class="mono">{{ formatPercent(summary.usage.cacheHitRate) }}</dd></div>
+                  <div><dt>{{ tr('input_tokens') }}</dt><dd class="vv-mono">{{ formatCount(kpiCumulativeInput) }}</dd></div>
+                  <div><dt>{{ tr('output_tokens') }}</dt><dd class="vv-mono">{{ formatCount(kpiCumulativeOutput) }}</dd></div>
+                  <div><dt>{{ tr('reasoning_tokens') }}</dt><dd class="vv-mono">{{ formatCount(summary.usage.reasoningTokens) }}</dd></div>
+                  <div><dt>{{ tr('cache_tokens') }}</dt><dd class="vv-mono">{{ formatCount(summary.usage.cacheReadTokens) }}</dd></div>
+                  <div><dt>{{ tr('cache_hit_rate') }}</dt><dd class="vv-mono">{{ formatPercent(summary.usage.cacheHitRate) }}</dd></div>
                 </dl>
               </section>
 
-              <section class="overview-column">
+              <section class="overview-column surface-panel">
                 <div class="inspector-section-title">
                   <h3>{{ tr('noteworthy') }}</h3>
-                  <span class="mono">{{ tr('loaded_count', { count: summary.noteworthy.length }) }}</span>
+                  <span class="vv-mono">{{ tr('loaded_count', { count: summary.noteworthy.length }) }}</span>
                 </div>
                 <div v-if="summary.noteworthy.length" class="noteworthy-list">
                   <button
@@ -1303,7 +1443,7 @@ defineExpose({
       <section v-else-if="activeTab === 'timeline'" class="inspector-section" :aria-label="tr('timeline')">
         <div class="inspector-section-title">
           <h3>{{ tr('observed_events') }}</h3>
-          <span class="mono">{{ tr('loaded_count', { count: filteredTimeline.length }) }}</span>
+          <span class="vv-mono">{{ tr('loaded_count', { count: filteredTimeline.length }) }}</span>
         </div>
         <p class="inspector-description">{{ tr('timeline_hint') }}</p>
 
@@ -1314,7 +1454,9 @@ defineExpose({
             allow-clear
             :placeholder="tr('search_events')"
             :aria-label="tr('search_events')"
-          />
+          >
+            <template #prefix><Search :size="13" class="search-prefix-icon" /></template>
+          </a-input>
           <div class="event-filters">
             <a-segmented v-model:value="eventFilter" size="small" :options="eventFilterOptions" />
           </div>
@@ -1332,10 +1474,10 @@ defineExpose({
             </IconButton>
           </div>
           <p class="event-detail-meta">
-            <span class="mono">{{ formatStamp(selectedEvent.created_at) }}</span>
+            <span class="vv-mono">{{ formatStamp(selectedEvent.created_at) }}</span>
             <template v-if="selectedEvent.cycle != null"> · {{ tr('cycle_number', { cycle: selectedEvent.cycle }) }}</template>
             · {{ statusLabel(selectedEvent) }}
-            <template v-if="selectedEvent.duration_ms != null"> · <span class="mono">{{ formatDuration(selectedEvent.duration_ms) }}</span></template>
+            <template v-if="selectedEvent.duration_ms != null"> · <span class="vv-mono">{{ formatDuration(selectedEvent.duration_ms) }}</span></template>
             <template v-if="selectedEvent.error_code"> · <code class="danger">{{ selectedEvent.error_code }}</code></template>
           </p>
           <p v-if="selectedEvent.text" class="event-detail-text">{{ selectedEvent.text }}</p>
@@ -1347,6 +1489,9 @@ defineExpose({
             </button>
             <button v-if="selectedEvent.kind === 'sub_agent'" type="button" class="action-link-btn" @click="emit('open-subtask', selectedEvent)">
               {{ tr('open_subtask') }}
+            </button>
+            <button v-if="selectedEvent.turn_id" type="button" class="action-link-btn" @click="emit('open-turn', selectedEvent.turn_id)">
+              {{ tr('col_cycle') }} · {{ selectedEvent.turn_id.slice(0, 12) }}
             </button>
           </div>
         </section>
@@ -1368,7 +1513,7 @@ defineExpose({
                 :key="entry.id"
                 :class="{ 'selected-event': selectedEvent?.id === entry.id }"
               >
-                <td class="mono">{{ formatClock(entry.created_at) }}</td>
+                <td class="vv-mono">{{ formatClock(entry.created_at) }}</td>
                 <td>
                   <button type="button" class="table-link-btn" @click="selectedEvent = entry">
                     {{ eventTitle(entry) }}
@@ -1378,19 +1523,18 @@ defineExpose({
                   </small>
                   <small v-else-if="entry.kind === 'error' && entry.text">{{ entry.text.slice(0, 120) }}</small>
                 </td>
-                <td class="mono">{{ entry.cycle ?? '—' }}</td>
+                <td class="vv-mono">{{ entry.cycle ?? '—' }}</td>
                 <td :class="{ danger: entryDanger(entry) }">{{ statusLabel(entry) }}</td>
-                <td class="mono">{{ entry.duration_ms != null ? formatDuration(entry.duration_ms) : '—' }}</td>
+                <td class="vv-mono">{{ entry.duration_ms != null ? formatDuration(entry.duration_ms) : '—' }}</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
 
-        <!-- Tool Execution Ledger -->
         <div class="inspector-section-title ledger-title">
           <h3>{{ tr('tool_ledger') }}</h3>
-          <span class="mono">{{ formatCount(summary.tools.length) }}</span>
+          <span class="vv-mono">{{ formatCount(summary.tools.length) }}</span>
         </div>
         <p class="inspector-description">{{ tr('tool_ledger_hint') }}</p>
         <div v-if="summary.tools.length" class="inspector-table-wrapper">
@@ -1411,9 +1555,9 @@ defineExpose({
                     {{ toolLabel(tool) }}
                   </button>
                 </td>
-                <td class="mono">{{ tool.cycle ?? '—' }}</td>
+                <td class="vv-mono">{{ tool.cycle ?? '—' }}</td>
                 <td :class="{ danger: tool.isFailed }">{{ statusLabel(tool) }}</td>
-                <td class="mono">{{ formatDuration(tool.durationMs) }}</td>
+                <td class="vv-mono">{{ formatDuration(tool.durationMs) }}</td>
                 <td class="summary-cell">{{ tool.error_code || tool.summary || '—' }}</td>
               </tr>
             </tbody>
@@ -1424,37 +1568,43 @@ defineExpose({
 
       <!-- CONTEXT -->
       <section v-else-if="activeTab === 'context'" class="inspector-section" :aria-label="tr('context')">
-        <div class="inspector-section-title">
-          <h3>{{ tr('context') }}</h3>
-          <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="loadContext">
-            <template #icon><Refresh :size="15" /></template>
-          </IconButton>
-        </div>
-        <p class="inspector-description">{{ tr('context_hint') }}</p>
-
-        <div class="inspector-metrics context-metrics">
-          <div>
-            <span>{{ tr('latest_context') }}</span>
-            <strong class="mono">{{ formatCount(summary.context.latestTokens) }}</strong>
-            <small>
-              <template v-if="summary.context.counts">
-                {{ tr('visible_messages') }} {{ formatCount(summary.context.counts.modelVisibleMessages) }} · {{ tr('raw_history') }} {{ formatCount(summary.context.counts.rawHistoryMessages) }}
-              </template>
-              <template v-else>{{ summary.context.latestSource === 'last_request' ? tr('last_request_source') : tr('unavailable') }}</template>
-            </small>
+        <!-- Live Context Window Meter & Manual Compaction Bar -->
+        <div class="live-context-bar surface-panel">
+          <div class="live-context-main">
+            <div class="live-context-heading">
+              <strong>{{ tr('context_window') }}</strong>
+              <span class="vv-mono live-context-ratio">
+                {{ formatCompact(liveContextMeter.used) }}
+                <template v-if="liveContextMeter.win"> / {{ formatCompact(liveContextMeter.win) }}</template>
+                <template v-if="liveContextMeter.ratio !== null"> ({{ formatPercent(liveContextMeter.ratio) }})</template>
+              </span>
+              <span v-if="compactionFeedback" class="compact-feedback">{{ compactionFeedback }}</span>
+            </div>
+            <div class="context-meter with-threshold">
+              <span class="meter-fill" :style="{ width: `${liveContextMeter.percent}%` }" />
+              <i
+                v-if="liveContextMeter.thresholdPercent != null"
+                class="meter-threshold-tick"
+                :style="{ left: `${liveContextMeter.thresholdPercent}%` }"
+                :title="`${tr('compaction_threshold')}: ${formatCompact(summary.context.compactionThreshold)}`"
+              />
+            </div>
           </div>
-          <div>
-            <span>{{ tr('token_usage') }}</span>
-            <strong class="mono">{{ formatCompact(summary.usage.inputTokens) }} / {{ formatCompact(summary.usage.outputTokens) }}</strong>
-            <small>{{ tr('token_usage_hint') }}</small>
-          </div>
-          <div>
-            <span>{{ tr('cache_hit_rate') }}</span>
-            <strong class="mono">{{ formatPercent(summary.usage.cacheHitRate) }}</strong>
-            <small v-if="summary.usage.cacheReadTokens !== null && summary.usage.cacheInputTokens !== null">
-              {{ formatCompact(summary.usage.cacheReadTokens) }} / {{ formatCompact(summary.usage.cacheInputTokens) }}
-            </small>
-            <small v-else>{{ tr('unavailable') }}</small>
+          <div class="live-context-actions">
+            <IconButton size="small" :loading="isContextBusy" :text="tr('refresh')" :aria-label="tr('refresh')" @click="loadContext(); loadInspector()">
+              <template #icon><Refresh :size="15" /></template>
+            </IconButton>
+            <a-button
+              size="small"
+              type="primary"
+              ghost
+              :loading="compacting"
+              :disabled="!canManualCompact"
+              @click="triggerCompactContext"
+            >
+              <template #icon><OffScreenOne :size="14" /></template>
+              {{ compacting ? tr('compacting_context') : tr('compact_context_btn') }}
+            </a-button>
           </div>
         </div>
 
@@ -1466,36 +1616,291 @@ defineExpose({
           </span>
         </div>
 
-        <template v-if="summary.context.hasComposition">
-          <div class="inspector-composition" :aria-label="tr('context_composition')">
-            <span
-              v-for="part in summary.context.parts"
-              :key="part.key"
-              :style="{ width: `${part.share * 100}%`, background: part.color }"
-              :title="`${tr(`part_${part.key}`)}: ${formatCount(part.value)} (${formatPercent(part.share)})`"
+        <!-- WSL 2-Column Request & Context Workbench -->
+        <template v-if="allRequests.length > 0">
+          <div class="workbench-header">
+            <h3>{{ tr('inspect_request') }}</h3>
+            <a-checkbox
+              v-if="defaultPreviousRequest || customBaselineKey"
+              v-model:checked="compareEnabled"
+              class="compare-checkbox"
+            >
+              {{ tr('compare_previous') }}
+            </a-checkbox>
+          </div>
+
+          <div class="context-mobile-picker">
+            <a-select
+              v-model:value="selectedKey"
+              size="small"
+              class="request-picker-select"
+              :options="workbenchRequestOptions"
+              show-search
+              :filter-option="(input, option) => option.label.toLowerCase().includes(input.toLowerCase())"
             />
           </div>
-          <div class="inspector-legend">
-            <span v-for="part in summary.context.parts" :key="part.key">
-              <i :style="{ background: part.color }"></i>
-              {{ tr(`part_${part.key}`) }}
-              <b class="mono">{{ formatCount(part.value) }}</b>
-              <small class="mono">({{ formatPercent(part.share) }})</small>
-            </span>
+
+          <div class="context-workbench">
+            <aside class="context-request-sidebar" :aria-label="tr('requests')">
+              <div class="context-request-heading">
+                <strong>{{ tr('requests') }}</strong>
+                <span class="vv-mono">{{ tr('loaded_requests', { loaded: allRequests.length }) }}</span>
+              </div>
+              <div class="context-request-scroll">
+                <button
+                  v-for="row in allRequests"
+                  :key="row.key"
+                  type="button"
+                  class="context-request-row"
+                  :class="{ selected: selectedKey === row.key }"
+                  :data-request-id="row.key"
+                  :aria-current="selectedKey === row.key ? 'true' : undefined"
+                  @click="selectedKey = row.key"
+                >
+                  <span class="context-request-label">
+                    <strong>{{ row.cycle != null ? tr('cycle_number', { cycle: row.cycle }) : `#${row.seq}` }}</strong>
+                    <span class="vv-mono" :class="{ danger: row.outcome === 'failed' }">
+                      {{ formatCompact(inputUsage(row).input ?? estimatedInput(row)) }}
+                    </span>
+                  </span>
+                  <span class="context-request-time vv-mono">
+                    <span>{{ formatClock(row.started_at) }}</span>
+                    <span>#{{ row.seq }}</span>
+                  </span>
+                  <span v-if="row.purpose && row.purpose !== 'primary'" class="context-request-purpose">
+                    {{ tr(`purpose_${row.purpose}`) }}
+                  </span>
+                </button>
+              </div>
+            </aside>
+
+            <div class="context-detail">
+              <template v-if="selectedWorkbenchRequest">
+                <div class="selected-request-bar">
+                  <div class="selected-request-info">
+                    <h4>
+                      <span class="vv-mono">#{{ selectedWorkbenchRequest.seq }}</span>
+                      · {{ selectedWorkbenchRequest.model || tr('requests') }}
+                    </h4>
+                    <div class="selected-request-meta">
+                      <code>{{ selectedWorkbenchRequest.key }}</code>
+                      <span v-if="selectedWorkbenchRequest.purpose" class="meta-chip">
+                        {{ tr(`purpose_${selectedWorkbenchRequest.purpose}`) }}
+                      </span>
+                      <span v-if="selectedWorkbenchRequest.duration_ms != null" class="vv-mono">
+                        {{ formatDuration(selectedWorkbenchRequest.duration_ms) }}
+                      </span>
+                    </div>
+                  </div>
+                  <a-button size="small" @click="openRawMessagesDrawer">
+                    <template #icon><Code :size="14" /></template>
+                    {{ tr('view_raw_messages') }}
+                  </a-button>
+                </div>
+
+                <div class="inspector-metrics context-metrics vv-tabular">
+                  <div>
+                    <span>{{ tr('estimated_context') }}</span>
+                    <strong class="vv-mono">{{ formatCount(estimatedInput(selectedWorkbenchRequest)) }}</strong>
+                    <small>{{ tr('context_items_count', { count: selectedWorkbenchRequest.items?.length ?? 0 }) }}</small>
+                  </div>
+                  <div>
+                    <span>{{ tr('token_usage') }}</span>
+                    <strong class="vv-mono">
+                      {{ formatCompact(selectedWorkbenchUsage.input) }} / {{ formatCompact(selectedWorkbenchUsage.output) }}
+                    </strong>
+                    <small>{{ tr('token_usage_hint') }}</small>
+                  </div>
+                  <div>
+                    <span>{{ tr('cache_hit_rate') }}</span>
+                    <strong class="vv-mono">{{ selectedCacheRate }}</strong>
+                    <small class="vv-mono">
+                      <template v-if="selectedWorkbenchUsage.cached !== null && selectedWorkbenchUsage.input !== null">
+                        {{ formatCompact(selectedWorkbenchUsage.cached) }} / {{ formatCompact(selectedWorkbenchUsage.input) }}
+                      </template>
+                      <template v-else>{{ tr('usage_not_recorded') }}</template>
+                    </small>
+                  </div>
+                </div>
+
+                <template v-if="selectedWorkbenchDist.total > 0">
+                  <div class="inspector-composition" :aria-label="tr('context_composition')">
+                    <span
+                      v-for="cat in selectedWorkbenchDist.categories"
+                      :key="cat"
+                      :style="{
+                        width: `${((selectedWorkbenchDist.parts[cat] || 0) / selectedWorkbenchDist.total) * 100}%`,
+                        background: CONTEXT_COLORS[cat],
+                      }"
+                      :title="`${tr(`category_${cat}`)}: ${formatCount(selectedWorkbenchDist.parts[cat] || 0)}`"
+                    />
+                  </div>
+                  <div class="inspector-legend">
+                    <span v-for="cat in selectedWorkbenchDist.categories" :key="cat">
+                      <i :style="{ background: CONTEXT_COLORS[cat] }"></i>
+                      {{ tr(`category_${cat}`) }}
+                      <b class="vv-mono">{{ formatCompact(selectedWorkbenchDist.parts[cat] || 0) }}</b>
+                    </span>
+                  </div>
+                </template>
+
+                <!-- Per-category diff table when comparing -->
+                <div v-if="compareEnabled && baselineRequest" class="context-diff-box">
+                  <div class="context-diff-banner">
+                    <span>{{ tr('context_diff_summary', { before: baselineRequest.seq }) }}</span>
+                    <strong class="vv-mono" :class="{ danger: workbenchTotalDelta > 0, positive: workbenchTotalDelta < 0 }">
+                      {{ formatSignedCount(workbenchTotalDelta) }} tokens
+                    </strong>
+                  </div>
+                  <div class="inspector-table-wrapper">
+                    <table class="inspector-table compact-table">
+                      <thead>
+                        <tr>
+                          <th>{{ tr('category') }}</th>
+                          <th class="vv-mono">#{{ baselineRequest.seq }}</th>
+                          <th class="vv-mono">#{{ selectedWorkbenchRequest.seq }}</th>
+                          <th>{{ tr('change_from_previous') }}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="row in workbenchCategoryDiff" :key="row.category">
+                          <td>
+                            <span class="cat-dot-label">
+                              <i :style="{ background: row.color }"></i>
+                              {{ tr(`category_${row.category}`) }}
+                            </span>
+                          </td>
+                          <td class="vv-mono">{{ formatCount(row.before) }}</td>
+                          <td class="vv-mono">{{ formatCount(row.after) }}</td>
+                          <td class="vv-mono" :class="{ danger: row.delta > 0, positive: row.delta < 0 }">
+                            {{ formatSignedCount(row.delta) }}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <!-- Category filter pills + search -->
+                <div class="context-items-controls">
+                  <div class="category-pills" role="tablist">
+                    <button
+                      type="button"
+                      class="cat-pill"
+                      :class="{ active: contextCategoryFilter === 'all' }"
+                      @click="contextCategoryFilter = 'all'"
+                    >
+                      <span>{{ tr('all_categories') }}</span>
+                      <small class="vv-mono">{{ workbenchCategoryCounts.all }}</small>
+                    </button>
+                    <button
+                      v-for="cat in ALL_CONTEXT_CATEGORIES.filter(c => c !== 'unclassified' || workbenchCategoryCounts.unclassified > 0)"
+                      :key="cat"
+                      type="button"
+                      class="cat-pill"
+                      :class="{ active: contextCategoryFilter === cat }"
+                      @click="contextCategoryFilter = cat"
+                    >
+                      <i :style="{ background: CONTEXT_COLORS[cat] }"></i>
+                      <span>{{ tr(`category_${cat}`) }}</span>
+                      <small class="vv-mono">{{ workbenchCategoryCounts[cat] || 0 }}</small>
+                    </button>
+                  </div>
+                  <a-input
+                    v-model:value="contextItemSearch"
+                    size="small"
+                    allow-clear
+                    class="context-item-search"
+                    :placeholder="tr('search_context_items')"
+                    :aria-label="tr('search_context_items')"
+                  >
+                    <template #prefix><Search :size="13" class="search-prefix-icon" /></template>
+                  </a-input>
+                </div>
+
+                <!-- Collapsible Context Items -->
+                <a-collapse
+                  v-if="filteredContextItems.length"
+                  :key="selectedWorkbenchRequest.key"
+                  v-model:active-key="openContextItems"
+                  ghost
+                  class="context-items-collapse"
+                >
+                  <a-collapse-panel
+                    v-for="item in filteredContextItems"
+                    :key="`${selectedWorkbenchRequest.key}:${item.index}`"
+                    class="context-item-panel"
+                  >
+                    <template #header>
+                      <div class="context-item-heading">
+                        <i :style="{ background: CONTEXT_COLORS[item.category] || CONTEXT_COLORS.unclassified }"></i>
+                        <strong class="context-item-title">
+                          {{ tr(`category_${item.category}`) }}
+                          <span class="role-chip">{{ item.tool_name || item.role }}</span>
+                          <span v-if="item.tool_calls_count > 0" class="role-chip">
+                            {{ tr('tool_calls_count', { count: item.tool_calls_count }) }}
+                          </span>
+                        </strong>
+                        <span class="context-item-preview-inline">{{ item.preview || tr('context_item_preview_empty') }}</span>
+                        <span class="vv-mono context-item-tokens">{{ formatCompact(item.estimated_tokens) }}</span>
+                      </div>
+                    </template>
+                    <div class="context-item-body">
+                      <div class="context-item-meta">
+                        <span class="vv-mono">#{{ item.index }}</span>
+                        <span>{{ item.role }}</span>
+                        <code v-if="item.tool_call_id">{{ item.tool_call_id }}</code>
+                        <button
+                          v-if="(item.category === 'results' || item.tool_call_id || item.tool_name) && findToolForContextItem(item)"
+                          type="button"
+                          class="table-link-btn"
+                          @click="emit('open-tool', findToolForContextItem(item))"
+                        >
+                          {{ tr('open_source_tool') }}
+                        </button>
+                      </div>
+                      <pre class="context-item-preview-full">{{ item.preview || tr('context_item_preview_empty') }}</pre>
+                    </div>
+                  </a-collapse-panel>
+                </a-collapse>
+                <p v-else class="inspector-empty compact">
+                  {{ selectedWorkbenchRequest.items?.length ? tr('no_matching_items') : tr('no_context_items') }}
+                </p>
+              </template>
+            </div>
           </div>
-          <p class="inspector-description">{{ tr('context_allocation_note') }}</p>
         </template>
 
-        <dl class="inspector-facts context-facts-list">
-          <div><dt>{{ tr('context_window') }}</dt><dd class="mono">{{ formatCount(summary.context.window) }}</dd></div>
-          <div><dt>{{ tr('compaction_threshold') }}</dt><dd class="mono">{{ formatCount(summary.context.compactionThreshold) }}</dd></div>
-          <div><dt>{{ tr('max_output_tokens') }}</dt><dd class="mono">{{ formatCount(summary.context.maxOutputTokens) }}</dd></div>
-          <div><dt>{{ tr('output_reserve') }}</dt><dd class="mono">{{ formatCount(summary.context.outputReserve) }}</dd></div>
-          <div><dt>{{ tr('context_version') }}</dt><dd class="mono" :title="summary.context.contextVersion || ''">{{ summary.context.contextVersion ? summary.context.contextVersion.slice(0, 16) : '—' }}</dd></div>
-          <div v-if="summary.context.compactionStatus">
-            <dt>{{ tr('compaction') }}</dt>
-            <dd>{{ te(`workspace.taskAgentSpace.context_compact_${summary.context.compactionStatus.status}`) ? t(`workspace.taskAgentSpace.context_compact_${summary.context.compactionStatus.status}`) : summary.context.compactionStatus.status }}</dd>
+        <!-- Fallback live snapshot breakdown when no per-request ledger exists -->
+        <template v-else-if="summary.context.hasComposition">
+          <div class="surface-panel snapshot-fallback-panel">
+            <div class="inspector-composition" :aria-label="tr('context_composition')">
+              <span
+                v-for="part in summary.context.parts"
+                :key="part.key"
+                :style="{ width: `${part.share * 100}%`, background: part.color }"
+                :title="`${tr(`part_${part.key}`)}: ${formatCount(part.value)} (${formatPercent(part.share)})`"
+              />
+            </div>
+            <div class="inspector-legend">
+              <span v-for="part in summary.context.parts" :key="part.key">
+                <i :style="{ background: part.color }"></i>
+                {{ tr(`part_${part.key}`) }}
+                <b class="vv-mono">{{ formatCount(part.value) }}</b>
+                <small class="vv-mono">({{ formatPercent(part.share) }})</small>
+              </span>
+            </div>
+            <p class="inspector-description">{{ tr('context_allocation_note') }}</p>
           </div>
+        </template>
+
+        <!-- Context Limits & Compaction History -->
+        <dl class="inspector-facts context-facts-list">
+          <div><dt>{{ tr('context_window') }}</dt><dd class="vv-mono">{{ formatCount(effectiveContextWindow) }}</dd></div>
+          <div><dt>{{ tr('compaction_threshold') }}</dt><dd class="vv-mono">{{ formatCount(summary.context.compactionThreshold) }}</dd></div>
+          <div><dt>{{ tr('max_output_tokens') }}</dt><dd class="vv-mono">{{ formatCount(summary.context.maxOutputTokens) }}</dd></div>
+          <div><dt>{{ tr('output_reserve') }}</dt><dd class="vv-mono">{{ formatCount(summary.context.outputReserve) }}</dd></div>
+          <div><dt>{{ tr('context_version') }}</dt><dd class="vv-mono" :title="summary.context.contextVersion || ''">{{ summary.context.contextVersion ? summary.context.contextVersion.slice(0, 16) : '—' }}</dd></div>
           <div v-if="summary.context.lastCompaction">
             <dt>{{ tr('last_compaction') }}</dt>
             <dd>
@@ -1509,7 +1914,7 @@ defineExpose({
 
         <div class="inspector-section-title ledger-title">
           <h3>{{ tr('compaction_history') }}</h3>
-          <span class="mono">{{ formatCount(summary.context.compactionEvents.length) }}</span>
+          <span class="vv-mono">{{ formatCount(summary.context.compactionEvents.length) }}</span>
         </div>
         <div v-if="summary.context.compactionEvents.length" class="inspector-table-wrapper">
           <table class="inspector-table">
@@ -1523,9 +1928,9 @@ defineExpose({
             </thead>
             <tbody>
               <tr v-for="event in summary.context.compactionEvents" :key="event.id">
-                <td class="mono">{{ formatStamp(event.created_at) }}</td>
+                <td class="vv-mono">{{ formatStamp(event.created_at) }}</td>
                 <td>{{ eventTitle(event) }}</td>
-                <td class="mono">{{ event.cycle ?? '—' }}</td>
+                <td class="vv-mono">{{ event.cycle ?? '—' }}</td>
                 <td :class="{ danger: entryDanger(event) }">{{ statusLabel(event) }}</td>
               </tr>
             </tbody>
@@ -1538,7 +1943,7 @@ defineExpose({
       <section v-else-if="activeTab === 'agents'" class="inspector-section" :aria-label="tr('agents')">
         <div class="inspector-section-title">
           <h3>{{ tr('agents') }}</h3>
-          <span class="mono">{{ formatCount(summary.agentLanes.length) }}</span>
+          <span class="vv-mono">{{ formatCount(summary.agentLanes.length) }}</span>
         </div>
         <p class="inspector-description">{{ tr('agents_hint') }}</p>
 
@@ -1554,11 +1959,11 @@ defineExpose({
             <small>{{ tr(lane.isParent ? 'parent_task' : 'child_task') }} · {{ lane.isParent ? taskStatusLabel(lane.status) : statusLabel(lane.entry) }}</small>
             <strong>{{ lane.isParent ? (lane.agentName || lane.title || tr('parent_task')) : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}` }}</strong>
             <span v-if="lane.isParent" class="agent-meta">{{ lane.model || '—' }} · {{ tr('reported_calls_hint', { count: formatCount(lane.requestCount ?? 0) }) }}</span>
-            <span v-else class="agent-meta mono">{{ lane.childSessionId || lane.id }}</span>
-            <span v-if="lane.isParent" class="agent-token-pair">
-              {{ tr('input_tokens') }} <b class="mono">{{ formatCompact(lane.inputTokens) }}</b> · {{ tr('output_tokens') }} <b class="mono">{{ formatCompact(lane.outputTokens) }}</b>
+            <span v-else class="agent-meta vv-mono">{{ lane.childSessionId || lane.id }}</span>
+            <span v-if="lane.isParent" class="agent-token-pair vv-tabular">
+              {{ tr('input_tokens') }} <b class="vv-mono">{{ formatCompact(lane.inputTokens) }}</b> · {{ tr('output_tokens') }} <b class="vv-mono">{{ formatCompact(lane.outputTokens) }}</b>
             </span>
-            <span v-else class="agent-token-pair">{{ formatStamp(lane.createdAt) }}</span>
+            <span v-else class="agent-token-pair vv-mono">{{ formatStamp(lane.createdAt) }}</span>
           </button>
         </div>
 
@@ -1566,24 +1971,27 @@ defineExpose({
           <div class="inspector-section-title lane-heading">
             <h3>{{ tr('collaboration_lanes') }}</h3>
           </div>
-          <div class="agent-lanes">
+          <div class="agent-lanes surface-panel">
             <div v-for="lane in summary.agentLanes" :key="lane.id" class="agent-lane">
-              <span>{{ lane.isParent ? (lane.agentName || tr('parent_task')) : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}` }}</span>
+              <span class="lane-label">{{ lane.isParent ? (lane.agentName || tr('parent_task')) : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}` }}</span>
               <div class="lane-track">
-                <button
-                  type="button"
-                  class="lane-segment"
-                  :class="{ 'is-parent': lane.isParent, danger: !lane.isParent && lane.entry?.isFailed }"
-                  :style="{ left: `${lane.left}%`, width: `${Math.min(lane.width, 100 - lane.left)}%` }"
-                  :title="`${formatClock(lane.createdAt)} → ${lane.endedAt ? formatClock(lane.endedAt) : tr('in_progress')}`"
-                  @click="selectedAgentId = lane.id"
-                />
+                <a-tooltip :title="`${formatClock(lane.createdAt)} → ${lane.endedAt ? formatClock(lane.endedAt) : tr('in_progress')}`">
+                  <button
+                    type="button"
+                    class="lane-segment"
+                    :class="{ 'is-parent': lane.isParent, danger: !lane.isParent && lane.entry?.isFailed, active: selectedAgentLane?.id === lane.id }"
+                    :style="{ left: `${lane.left}%`, width: `${Math.min(lane.width, 100 - lane.left)}%` }"
+                    :aria-label="lane.isParent ? tr('parent_task') : `${t('workspace.taskAgentSpace.sub_agent')} #${lane.index}`"
+                    @click="selectedAgentId = lane.id"
+                  />
+                </a-tooltip>
               </div>
             </div>
           </div>
         </template>
 
-        <section v-if="selectedAgentLane && !selectedAgentLane.isParent" class="agent-handoff">
+        <!-- 3-Step Handoff Pipeline for selected sub-agent -->
+        <section v-if="selectedAgentLane && !selectedAgentLane.isParent" class="agent-handoff surface-panel">
           <div class="inspector-section-title">
             <h3>{{ t('workspace.taskAgentSpace.sub_agent') }} #{{ selectedAgentLane.index }}</h3>
             <button type="button" class="action-link-btn" @click="emit('open-subtask', selectedAgentLane.entry)">
@@ -1591,20 +1999,61 @@ defineExpose({
             </button>
           </div>
           <p class="event-detail-meta">
-            <span class="mono">{{ selectedAgentLane.childSessionId }}</span>
+            <span class="vv-mono">{{ selectedAgentLane.childSessionId }}</span>
             · {{ statusLabel(selectedAgentLane.entry) }}
             <template v-if="selectedAgentLane.cycle != null"> · {{ tr('cycle_number', { cycle: selectedAgentLane.cycle }) }}</template>
           </p>
+
+          <div class="handoff-steps">
+            <div class="handoff-step">
+              <strong>{{ tr('child_created') }}</strong>
+              <span class="vv-mono">{{ formatClock(selectedAgentLane.createdAt) }}</span>
+            </div>
+            <Right :size="15" class="handoff-arrow" aria-hidden="true" />
+            <div class="handoff-step">
+              <strong>{{ tr('child_finished') }}</strong>
+              <span class="vv-mono">{{ selectedAgentLane.endedAt ? formatClock(selectedAgentLane.endedAt) : tr('in_progress') }}</span>
+            </div>
+            <Right :size="15" class="handoff-arrow" aria-hidden="true" />
+            <div class="handoff-step">
+              <strong>{{ tr(agentObservedByParent ? 'parent_observed' : 'parent_unobserved') }}</strong>
+              <button
+                v-if="latestPrimaryRequest"
+                type="button"
+                class="table-link-btn"
+                @click="selectRequestAndInspect(latestPrimaryRequest.key)"
+              >
+                {{ tr('inspect_parent_input') }}
+              </button>
+              <span v-else>{{ statusLabel(selectedAgentLane.entry) }}</span>
+            </div>
+          </div>
+
           <p v-if="selectedAgentLane.error" class="event-detail-text danger">{{ selectedAgentLane.error }}</p>
           <p v-else-if="selectedAgentLane.finalOutput" class="event-detail-text">{{ selectedAgentLane.finalOutput }}</p>
         </section>
 
-        <p v-if="!summary.subtasks.length" class="inspector-empty">{{ t('workspace.taskAgentSpace.no_subtasks') }}</p>
+        <!-- Parent task + WorkspaceSubtaskTree -->
+        <div class="inspector-parent-card">
+          <MindMapping :size="18" class="parent-icon" />
+          <div class="parent-info">
+            <strong>{{ activeTask?.title || tr('parent_task') }}</strong>
+            <code v-if="taskId">{{ taskId }}</code>
+          </div>
+        </div>
+
+        <WorkspaceSubtaskTree
+          :subtasks="subtasksForTree"
+          :selected-key="selectedAgentId"
+          :searchable="true"
+          :empty-text="t('workspace.taskAgentSpace.no_subtasks')"
+          @select="onSubtaskTreeSelect"
+        />
 
         <template v-if="summary.childMcpRuns.length">
           <div class="inspector-section-title ledger-title">
             <h3>{{ tr('child_mcp_runs') }}</h3>
-            <span class="mono">{{ formatCount(summary.childMcpRuns.length) }}</span>
+            <span class="vv-mono">{{ formatCount(summary.childMcpRuns.length) }}</span>
           </div>
           <div class="inspector-table-wrapper">
             <table class="inspector-table">
@@ -1629,232 +2078,72 @@ defineExpose({
 
       <!-- TIMING -->
       <section v-else class="inspector-section" :aria-label="tr('timing')">
-        <div class="inspector-section-title">
-          <h3>{{ tr('timing_title') }}</h3>
-          <IconButton size="small" :loading="contextLoading" :text="tr('refresh')" :aria-label="tr('refresh')" @click="refreshAll">
-            <template #icon><Refresh :size="15" /></template>
-          </IconButton>
-        </div>
-        <p class="inspector-description">{{ tr('timing_hint') }}</p>
-
-        <div class="inspector-metrics">
-          <div>
-            <span>{{ tr('duration') }}</span>
-            <strong class="mono">{{ formatDuration(timingData ? timingData.task_wall_ms : summary.timing.wallMs) }}</strong>
-            <small>{{ tr(timingData ? 'timing_task_wall' : 'wall_clock_detail') }}</small>
-          </div>
-          <div>
-            <span>{{ tr(timingData ? 'timing_llm_work' : 'tool_work') }}</span>
-            <strong class="mono">{{ formatDuration(timingData ? timingData.llm_work_ms : summary.timing.toolDurationTotalMs) }}</strong>
-            <small>{{ tr(timingData ? 'timing_cumulative' : 'measured_tools', timingData ? {} : { measured: summary.timing.measuredToolCount, total: summary.tools.length }) }}</small>
-          </div>
-          <div>
-            <span>{{ tr(timingData ? 'timing_tool_work' : 'requests') }}</span>
-            <strong class="mono">{{ formatDuration(timingData ? timingData.tool_work_ms : summary.timing.modelDurationTotalMs) }}</strong>
-            <small>{{ tr(timingData ? 'timing_launch_separate' : 'llm_timing_note') }}</small>
-          </div>
-          <div>
-            <span>{{ tr(timingData ? 'timing_ttft_median' : 'cycles') }}</span>
-            <strong class="mono">{{ timingData ? (timingMedian('first_token_ms') == null ? tr('timing_not_captured') : formatDuration(timingMedian('first_token_ms'))) : formatCount(summary.cycleCount) }}</strong>
-            <small>{{ timingData ? tr('timing_ttft_coverage', { count: timingData.ttft_samples || 0, total: timingData.requests.length }) : tr('cycle_count') }}</small>
-          </div>
-        </div>
-
-        <div v-if="timingData" class="timing-reference-summary">
-          <section>
-            <div class="inspector-section-title"><h3>{{ tr('timing_wall_breakdown') }}</h3></div>
-            <p class="inspector-description">{{ tr('timing_wall_scope', { duration: formatDuration(timingData.wall_ms) }) }}</p>
-            <div class="timing-strip timing-wall-strip" :aria-label="tr('timing_wall_breakdown')">
-              <button v-for="stage in timingStages" :key="stage.kind" type="button" :style="{ flex: stage.value, background: timingColors[stage.kind] || timingColors.unattributed }" :title="`${tr(`timing_${stage.kind}`)} · ${formatDuration(stage.value)}`" :aria-label="`${tr(`timing_${stage.kind}`)} · ${formatDuration(stage.value)}`" @click="selectTimingSpan(timingData.spans.find(span => span.kind === stage.kind) || timingData.segments.find(span => span.kind === stage.kind))" />
-            </div>
-            <div class="timing-stage-list">
-              <div v-for="stage in timingStages" :key="stage.kind">
-                <span><i :style="{ background: timingColors[stage.kind] || timingColors.unattributed }"></i>{{ tr(`timing_${stage.kind}`) }}</span>
-                <b class="mono">{{ formatDuration(stage.value) }}</b>
-                <small class="mono">{{ timingData.wall_ms > 0 ? formatPercent(stage.value / timingData.wall_ms) : '—' }}</small>
-              </div>
-            </div>
-          </section>
-          <section>
-            <div class="inspector-section-title"><h3>{{ tr('timing_focus') }}</h3></div>
-            <p class="inspector-description">{{ tr('timing_focus_help') }}</p>
-            <button v-for="span in timingGaps" :key="span.id" type="button" class="timing-gap" @click="selectTimingSpan(span, true)">
-              <span><strong>{{ span.cycle_index != null ? tr('cycle_number', { cycle: span.cycle_index }) + ' · ' : '' }}{{ tr(`timing_${span.kind}`) }}</strong><small>{{ formatClock(span.start) }} → {{ formatClock(span.end) }}</small></span>
-              <b class="mono">{{ formatDuration(span.end - span.start) }}</b>
-            </button>
-            <p v-if="!timingGaps.length" class="inspector-empty compact">{{ tr('timing_no_gaps') }}</p>
-          </section>
-        </div>
-
-        <div v-else class="timing-summary">
-          <section>
-            <div class="inspector-section-title"><h3>{{ tr('tool_breakdown') }}</h3></div>
-            <template v-if="summary.timing.toolDurationTotalMs !== null && summary.timing.toolBreakdown.length">
-              <div class="timing-strip" aria-hidden="true">
-                <span
-                  v-for="(group, idx) in summary.timing.toolBreakdown.filter(item => item.totalMs > 0)"
-                  :key="group.key"
-                  :style="{ flexGrow: group.totalMs, background: toolBreakdownColors[idx % toolBreakdownColors.length] }"
-                  :title="`${toolLabel(group)}: ${formatDuration(group.totalMs)}`"
-                />
-              </div>
-              <div class="timing-stage-list">
-                <div v-for="(group, idx) in summary.timing.toolBreakdown" :key="group.key">
-                  <span>
-                    <i :style="{ background: toolBreakdownColors[idx % toolBreakdownColors.length] }"></i>
-                    {{ toolLabel(group) }}
-                    <small class="count-tag">×{{ group.count }}</small>
-                  </span>
-                  <b class="mono">{{ formatDuration(group.totalMs) }}</b>
-                  <small class="mono">{{ group.totalMs != null ? formatPercent(group.share) : '—' }}</small>
-                </div>
-              </div>
-            </template>
-            <p v-else class="inspector-empty">{{ tr('no_tool_duration') }}</p>
-          </section>
-
-          <section>
-            <div class="inspector-section-title"><h3>{{ tr('slowest_tools') }}</h3></div>
-            <div v-if="summary.timing.slowestTools.length" class="slowest-list">
-              <button
-                v-for="tool in summary.timing.slowestTools"
-                :key="tool.id"
-                type="button"
-                class="timing-gap"
-                @click="emit('open-tool', tool)"
-              >
-                <span>
-                  <strong>{{ toolLabel(tool) }}</strong>
-                  <small>
-                    <template v-if="tool.cycle != null">{{ tr('cycle_number', { cycle: tool.cycle }) }} · </template>
-                    {{ formatClock(tool.created_at) }}
-                    <template v-if="tool.summary"> · {{ tool.summary }}</template>
-                  </small>
-                </span>
-                <b class="mono" :class="{ danger: tool.isFailed }">{{ formatDuration(tool.durationMs) }}</b>
-              </button>
-            </div>
-            <p v-else class="inspector-empty">{{ tr('no_tool_duration') }}</p>
-          </section>
-        </div>
-
-        <div class="timing-chart-heading">
-          <div>
-            <h3>{{ tr('timing_waterfall') }}</h3>
-            <p class="inspector-description">{{ tr('timing_waterfall_hint') }}</p>
-          </div>
-          <div class="timing-chart-controls">
-            <a-segmented
-              v-model:value="timingGroup"
-              :options="[
-                { label: tr('timing_group_cycles'), value: 'cycles' },
-                { label: tr('timing_group_calls'), value: 'calls' },
-              ]"
-            />
-            <label class="timing-children-toggle">
-              <a-switch v-model:checked="timingIncludeChildren" size="small" />
-              {{ tr('timing_show_children') }}
-            </label>
-            <IconButton size="small" :text="tr('timing_full_range')" @click="timingChart?.dispatchAction({ type: 'dataZoom', dataZoomIndex: 0, start: 0, end: 100 })">
-              <template #icon><Timeline :size="14" /></template>
-            </IconButton>
-          </div>
-        </div>
-        <div v-if="active && timingPlot.bars.length" class="timing-waterfall-scroll">
-          <VChart
-            ref="timingChart"
-            class="timing-waterfall"
-            :option="timingOption"
-            autoresize
-            :style="{ height: `${Math.max(250, Math.min(620, timingPlot.lanes.length * 34 + 100))}px` }"
-            :aria-label="tr('timing_waterfall')"
-            @click="timingChartClick"
-          />
-        </div>
-        <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
-        <div v-if="timingSelectedSpan" class="timing-selected-detail">
-          <strong>{{ timingSpanLabel(timingSourceSpan(timingSelectedSpan)) }}</strong>
-          <span>{{ formatClock(timingSelectedSpan.start) }} → {{ formatClock(timingSelectedSpan.end) }}</span>
-          <span class="mono">{{ timingSelectedSpan.confirmed ? formatDuration(timingSelectedSpan.end - timingSelectedSpan.start) : tr('timing_unmeasured') }}</span>
-        </div>
-
-        <template v-if="timingData">
-          <div class="inspector-section-title ledger-title">
-            <h3>{{ tr('timing_request_details') }}</h3>
-            <span class="mono">{{ formatCount(timingData.requests.length) }}</span>
-          </div>
-          <div v-if="timingData.requests.length" class="inspector-table-wrapper">
-            <table class="inspector-table timing-request-table">
-              <thead><tr><th>{{ tr('requests') }}</th><th>{{ tr('timing_total') }}</th><th>TTFT</th><th>TTFC</th><th>{{ tr('timing_first_text') }}</th><th></th></tr></thead>
-              <tbody>
-                <tr v-for="request in timingData.requests" :key="request.request_id">
-                  <td><strong>#{{ request.seq ?? '—' }} · {{ request.model || '—' }}</strong><small>{{ tr('cycle_number', { cycle: request.cycle_index ?? '—' }) }} · {{ request.operation || request.purpose || '—' }}</small></td>
-                  <td class="mono">{{ formatDuration(request.duration_ms) }}</td>
-                  <td class="mono">{{ formatDuration(request.first_token_ms) }}</td>
-                  <td class="mono">{{ formatDuration(request.first_chunk_ms) }}</td>
-                  <td class="mono">{{ formatDuration(request.first_text_ms) }}</td>
-                  <td><button type="button" class="table-link-btn" @click="inspectTimingRequest(request)">{{ tr('inspect_request') }}</button></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
-        </template>
-
-        <div class="inspector-section-title ledger-title">
-          <h3>{{ tr('cycle_timing_table') }}</h3>
-          <span class="mono">{{ formatCount(summary.cycleRows.length) }}</span>
-        </div>
-        <div v-if="summary.cycleRows.length" class="inspector-table-wrapper">
-          <table class="inspector-table">
-            <thead>
-              <tr>
-                <th>{{ tr('col_cycle') }}</th>
-                <th>{{ tr('col_time') }}</th>
-                <th>{{ tr('span') }}</th>
-                <th>{{ tr('tool_count') }}</th>
-                <th>{{ tr('tool_work') }}</th>
-                <th>{{ tr('failure_count') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in summary.cycleRows" :key="row.id">
-                <td>
-                  <button type="button" class="table-link-btn" @click="inspectCycleInTimeline(row.cycle)">
-                    {{ tr('cycle_number', { cycle: row.cycle }) }}
-                  </button>
-                </td>
-                <td class="mono">{{ formatClock(row.startedAt) }}</td>
-                <td class="mono">{{ formatDuration(row.spanMs) }}</td>
-                <td class="mono">{{ row.toolCount }}</td>
-                <td class="mono">{{ formatDuration(row.toolDurationMs) }}</td>
-                <td class="mono" :class="{ danger: row.errorCount > 0 }">{{ row.errorCount }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-else class="inspector-empty">{{ tr('no_data') }}</p>
+        <TaskInspectorTiming
+          :detail="detail"
+          :task="activeTask"
+          :summary="summary"
+          :requests="allRequests"
+          :loading="isAnyLoading"
+          :active="active && activeTab === 'timing'"
+          @refresh="refreshAll"
+          @inspect-request="key => selectRequestAndInspect(key)"
+          @open-tool="tool => emit('open-tool', tool)"
+          @open-subtask="child => emit('open-subtask', child)"
+          @inspect-cycle="inspectCycleInTimeline"
+        />
       </section>
     </main>
 
-    <a-drawer v-model:open="timingDetailsOpen" :title="timingSelectedSpan ? timingSpanLabel(timingSourceSpan(timingSelectedSpan)) : tr('timing_waterfall')" :width="420" @close="timingDetailsOpen = false">
-      <template v-if="timingSelectedSpan">
-        <dl class="timing-detail-facts">
-          <div><dt>{{ tr('timing_start') }}</dt><dd class="mono">{{ formatClock(timingSelectedSpan.start) }}</dd></div>
-          <div><dt>{{ tr('timing_end') }}</dt><dd class="mono">{{ timingSelectedSpan.confirmed === false ? tr('timing_unclosed') : formatClock(timingSelectedSpan.end) }}</dd></div>
-          <div><dt>{{ tr('timing_total') }}</dt><dd class="mono">{{ timingSelectedSpan.confirmed === false ? tr('timing_unmeasured') : formatDuration(timingSelectedSpan.end - timingSelectedSpan.start) }}</dd></div>
-          <div v-if="timingSelectedSpan.cycle_index != null"><dt>{{ tr('cycle') }}</dt><dd class="mono">{{ timingSelectedSpan.cycle_index }}</dd></div>
-          <div v-if="timingSelectedDetails"><dt>{{ timingSelectedDetails.model ? tr('requests') : tr('tool') }}</dt><dd>{{ timingSelectedDetails.model || timingSelectedDetails.tool_name || '—' }}</dd></div>
-          <div v-if="timingSelectedDetails?.status"><dt>{{ tr('status') }}</dt><dd>{{ timingSelectedDetails.status }}</dd></div>
-        </dl>
-        <div class="timing-detail-actions">
-          <button v-if="timingSourceSpan(timingSelectedSpan).request_id" type="button" class="table-link-btn" @click="inspectTimingRequest(timingSelectedDetails)">{{ tr('inspect_request') }}</button>
-          <button v-if="timingSourceSpan(timingSelectedSpan).execution_id && timingToolEntry(timingSelectedSpan)" type="button" class="table-link-btn" @click="emit('open-tool', timingToolEntry(timingSelectedSpan)); timingDetailsOpen = false">{{ tr('open_source_tool') }}</button>
-          <button v-if="timingSelectedSpan.child" type="button" class="table-link-btn" @click="emit('open-subtask', timingSelectedSpan.child); timingDetailsOpen = false">{{ tr('open_subtask') }}</button>
+    <!-- Raw Messages JSON Drawer -->
+    <a-drawer
+      v-model:open="rawDrawerOpen"
+      :title="tr('raw_messages_title')"
+      width="min(920px, 96vw)"
+      @close="rawDrawerOpen = false"
+    >
+      <p class="inspector-description">{{ tr('raw_messages_note') }}</p>
+      <p v-if="activeRawDetail?.truncated" class="inspector-description warning-text">
+        {{ tr('raw_messages_truncated') }}
+      </p>
+      <p v-if="rawLoading" class="inspector-empty compact">{{ t('common.loading') || 'Loading…' }}</p>
+      <p v-else-if="rawError || !activeRawDetail" class="inspector-empty compact">
+        {{ tr('raw_messages_unavailable') }}
+      </p>
+      <template v-else>
+        <div class="raw-drawer-toolbar">
+          <a-button size="small" @click="copyRawJson">
+            <template #icon><Copy :size="14" /></template>
+            {{ tr('copy_json') }}
+          </a-button>
         </div>
+        <pre class="raw-json-pre vv-mono">{{ formattedRawJson }}</pre>
       </template>
     </a-drawer>
 
+    <!-- Inspector Settings Drawer -->
+    <a-drawer
+      v-model:open="settingsOpen"
+      :title="tr('settings_title')"
+      :width="360"
+      @close="settingsOpen = false"
+    >
+      <div class="inspector-settings">
+        <label class="setting-row">
+          <span>{{ tr('show_threshold') }}</span>
+          <a-switch v-model:checked="showThreshold" />
+        </label>
+        <label class="setting-row">
+          <span>{{ tr('show_compactions') }}</span>
+          <a-switch v-model:checked="showMarkers" />
+        </label>
+        <p class="inspector-description">{{ tr('settings_scope') }}</p>
+        <div>
+          <a-button size="small" @click="resetSettings">{{ tr('reset_settings') }}</a-button>
+        </div>
+      </div>
+    </a-drawer>
+
+    <!-- Data Guide Modal -->
     <a-modal v-model:open="infoOpen" :title="tr('data_info')" :footer="null">
       <dl class="inspector-guide">
         <dt>{{ tr('info_usage_title') }}</dt>
@@ -1870,13 +2159,6 @@ defineExpose({
 
 <style scoped>
 .task-inspector {
-  --inspector-line: var(--border-color-base, #e4e8eb);
-  --inspector-chrome: var(--gray-background, #f6f7f9);
-  --inspector-hover: var(--more-hover-background, #f1f4f6);
-  --inspector-muted: var(--site-secondary-text-color, #82909a);
-  --inspector-text: var(--site-text-color, #1f2329);
-  --inspector-bg: var(--component-background, #ffffff);
-  --inspector-accent: var(--color-primary, #28c5e5);
   container-type: inline-size;
   container-name: task-inspector;
   display: flex;
@@ -1885,28 +2167,31 @@ defineExpose({
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--inspector-bg);
-  color: var(--inspector-text);
+  background: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  font-family: var(--vv-font-sans);
 }
 
 .inspector-header {
   display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 20px 24px 16px;
-  border-bottom: 1px solid var(--inspector-line);
+  align-items: center;
+  gap: 12px;
+  padding: 16px 24px 14px;
+  background: var(--vv-bg-surface);
+  border-bottom: 1px solid var(--vv-border);
   flex-shrink: 0;
 }
 
 .inspector-mark {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
-  color: var(--inspector-accent);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-accent-soft);
+  color: var(--vv-accent-strong);
 }
 
 .inspector-heading-main {
@@ -1914,17 +2199,36 @@ defineExpose({
   min-width: 0;
 }
 
+.heading-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .inspector-heading-main h2 {
-  margin: 0 0 4px;
-  font-size: 19px;
+  margin: 0;
+  font-size: 17px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.3;
+  color: var(--vv-text);
+}
+
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-tertiary);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .inspector-heading-main p {
-  margin: 0;
+  margin: 3px 0 0;
   overflow: hidden;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1938,12 +2242,20 @@ defineExpose({
   flex-shrink: 0;
 }
 
+.inspector-freshness {
+  margin-right: 6px;
+  color: var(--vv-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .inspector-nav {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 24px;
-  border-bottom: 1px solid var(--inspector-line);
+  background: var(--vv-bg-surface);
+  border-bottom: 1px solid var(--vv-border);
   overflow-x: auto;
   flex-shrink: 0;
 }
@@ -1953,74 +2265,76 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin: 6px 0;
+  margin: 5px 0;
   padding: 7px 11px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--vv-radius-xs);
   background: transparent;
-  color: var(--inspector-muted);
+  color: var(--vv-text-secondary);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
 }
 
 .inspector-nav button:hover {
-  background: var(--inspector-chrome);
-  color: var(--inspector-text);
+  background: var(--vv-bg-hover);
+  color: var(--vv-text);
 }
 
 .inspector-nav button.selected {
-  color: var(--inspector-accent);
-  font-weight: 500;
+  color: var(--vv-accent-strong);
+  font-weight: 600;
 }
 
 .inspector-nav button.selected::after {
   content: '';
   position: absolute;
-  left: 11px;
-  right: 11px;
-  bottom: -6px;
+  left: 10px;
+  right: 10px;
+  bottom: -5px;
   height: 2px;
   border-radius: 1px;
-  background: var(--inspector-accent);
-}
-
-.inspector-read-time {
-  margin-left: auto;
-  color: var(--inspector-muted);
-  font-size: 11px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
+  background: var(--vv-accent);
 }
 
 .inspector-content {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 22px 24px 36px;
+  padding: 20px 24px 36px;
 }
 
 .inspector-section {
-  max-width: 1080px;
+  max-width: 1120px;
   margin: 0 auto;
 }
 
-.mono, code {
-  font-family: Consolas, "SFMono-Regular", Menlo, monospace;
-  font-variant-numeric: tabular-nums;
+.surface-panel {
+  padding: 16px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
 }
 
 .danger {
-  color: var(--error-color, #b4453c) !important;
+  color: var(--vv-danger) !important;
+}
+
+.positive {
+  color: var(--vv-success) !important;
+}
+
+.warning-text {
+  color: var(--vv-warning) !important;
 }
 
 .inspector-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding-bottom: 20px;
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--inspector-line);
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
 .inspector-metrics.context-metrics {
@@ -2029,27 +2343,25 @@ defineExpose({
 
 .inspector-metrics > div {
   min-width: 0;
-  padding-left: 18px;
-  border-left: 1px solid var(--inspector-line);
-}
-
-.inspector-metrics > div:first-child {
-  padding-left: 0;
-  border-left: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-surface);
 }
 
 .inspector-metrics span {
   display: block;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
 .inspector-metrics strong {
   display: block;
-  margin: 7px 0;
-  font-size: 23px;
-  font-weight: 500;
-  line-height: 1.3;
+  margin: 6px 0;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--vv-text);
   overflow-wrap: anywhere;
 }
 
@@ -2057,49 +2369,52 @@ defineExpose({
   display: inline;
   font-size: 12px;
   font-weight: 400;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
 }
 
 .inspector-metrics > div > small {
   display: block;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 
 .overview-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 24px;
-  margin: -8px 0 22px;
-  color: var(--inspector-muted);
+  gap: 8px 20px;
+  margin: 0 0 18px;
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
 .overview-facts b {
-  margin-left: 5px;
-  color: var(--inspector-text);
-  font-weight: 500;
+  margin-left: 4px;
+  color: var(--vv-text);
+  font-weight: 600;
 }
 
 .overview-explorer.has-items {
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: 192px minmax(0, 1fr);
+  gap: 18px;
   align-items: start;
 }
 
 .overview-detail {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .overview-sidebar {
   position: sticky;
   top: 0;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
   overflow: hidden;
-  background: var(--inspector-bg);
+  background: var(--vv-bg-surface);
 }
 
 .overview-sidebar-heading {
@@ -2112,7 +2427,7 @@ defineExpose({
 }
 
 .overview-sidebar-heading > span {
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
@@ -2121,8 +2436,12 @@ defineExpose({
   margin: 0 10px 10px;
 }
 
+.search-prefix-icon {
+  color: var(--vv-text-tertiary);
+}
+
 .overview-sidebar-scroll {
-  max-height: 440px;
+  max-height: 460px;
   overflow: auto;
   scrollbar-width: thin;
 }
@@ -2132,25 +2451,26 @@ defineExpose({
   width: 100%;
   padding: 10px 12px;
   border: 0;
-  border-top: 1px solid var(--inspector-line);
+  border-top: 1px solid var(--vv-border-subtle);
   border-left: 3px solid transparent;
   background: transparent;
-  color: var(--inspector-text);
+  color: var(--vv-text);
   text-align: left;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
 }
 
 .overview-sidebar-row:hover {
-  background: var(--inspector-hover);
+  background: var(--vv-bg-hover);
 }
 
 .overview-sidebar-row.selected {
-  background: var(--inspector-hover);
-  border-left-color: var(--inspector-accent);
+  background: var(--vv-bg-active);
+  border-left-color: var(--vv-accent);
 }
 
 .overview-sidebar-row.selected strong {
-  color: var(--inspector-accent);
+  color: var(--vv-accent-strong);
 }
 
 .sidebar-row-top {
@@ -2161,88 +2481,22 @@ defineExpose({
   font-size: 12px;
 }
 
+.est-badge {
+  font-style: normal;
+  font-size: 9px;
+  margin-left: 3px;
+  color: var(--vv-text-tertiary);
+}
+
 .sidebar-row-sub,
 .sidebar-row-meta {
   display: block;
-  margin-top: 4px;
+  margin-top: 3px;
   overflow: hidden;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.trend-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.trend-heading h3,
-.inspector-section-title h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.trend-heading p,
-.inspector-description {
-  margin: 6px 0 14px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-  line-height: 1.75;
-}
-
-.inspector-chart {
-  width: 100%;
-  height: 250px;
-}
-
-.inspector-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 8px 0 14px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-}
-
-.inspector-legend > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.inspector-legend i {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.inspector-legend b {
-  font-weight: 500;
-  color: var(--inspector-text);
-}
-
-.inspector-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 12px 0 16px;
-  padding: 11px 13px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 5px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-  line-height: 1.7;
-}
-
-.inspector-notice > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
 }
 
 .selected-strip {
@@ -2250,19 +2504,20 @@ defineExpose({
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  margin: 14px 0 6px;
-  padding: 12px 0;
-  border-block: 1px solid var(--inspector-line);
+  padding: 10px 14px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-surface);
   font-size: 12px;
 }
 
 .selected-strip > span {
-  color: var(--inspector-muted);
+  color: var(--vv-text-secondary);
 }
 
 .selected-strip > span b {
-  color: var(--inspector-text);
-  font-weight: 500;
+  color: var(--vv-text);
+  font-weight: 600;
 }
 
 .stepper {
@@ -2281,9 +2536,10 @@ defineExpose({
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--inspector-accent);
+  color: var(--vv-accent-strong);
   font: inherit;
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -2298,11 +2554,112 @@ defineExpose({
   margin-left: 8px;
 }
 
+/* Compaction Before-vs-After Card */
+.compaction-comparison {
+  border-color: rgba(189, 134, 147, 0.35);
+}
+
+.compaction-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.saved-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.saved-pill.positive {
+  background: var(--vv-success-soft);
+  color: var(--vv-success);
+}
+
+.comparison-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  margin: 12px 0;
+}
+
+.comparison-side {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
+}
+
+.side-eyebrow {
+  display: block;
+  font-size: 11px;
+  color: var(--vv-text-tertiary);
+}
+
+.comparison-side strong {
+  display: block;
+  margin: 5px 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--vv-text);
+}
+
+.comparison-side small {
+  display: block;
+  font-size: 10px;
+  color: var(--vv-text-tertiary);
+}
+
+.compaction-delta-line {
+  margin: 6px 0 4px;
+  font-size: 12px;
+  color: var(--vv-text-secondary);
+}
+
+.compaction-delta-line b {
+  color: var(--vv-text);
+}
+
+.compaction-cat-deltas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.compaction-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  font-size: 10px;
+  color: var(--vv-text-secondary);
+}
+
+.compaction-cat-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.compaction-card-actions {
+  margin-top: 8px;
+}
+
 .inspector-overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 28px;
-  margin-top: 22px;
+  gap: 18px;
 }
 
 .overview-column {
@@ -2317,120 +2674,119 @@ defineExpose({
   margin: 0 0 8px;
 }
 
+.inspector-section-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--vv-text);
+}
+
+.heading-seq {
+  margin-left: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--vv-text-tertiary);
+}
+
 .inspector-section-title > span {
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
+}
+
+.inspector-description {
+  margin: 4px 0 12px;
+  color: var(--vv-text-tertiary);
+  font-size: 11px;
+  line-height: 1.65;
 }
 
 .sub-heading {
-  margin-top: 24px;
+  margin-top: 20px;
 }
 
 .ledger-title {
-  margin-top: 28px;
-}
-
-.composition-detail {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 14px 0 12px;
-  min-width: 0;
-}
-
-.composition-donut {
-  width: 132px;
-  height: 148px;
-  flex-shrink: 0;
-}
-
-.composition-parts {
-  flex: 1;
-  min-width: 0;
-}
-
-.composition-part {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--inspector-text);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.composition-part:hover {
-  background: var(--inspector-hover);
-}
-
-.composition-part > span:first-child {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-}
-
-.composition-part i {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-
-.composition-part small {
-  width: 44px;
-  text-align: right;
-  color: var(--inspector-muted);
-  font-size: 10px;
+  margin-top: 24px;
 }
 
 .context-meter {
+  position: relative;
   height: 7px;
-  margin: 12px 0 8px;
+  margin: 10px 0 6px;
   overflow: hidden;
   border-radius: 4px;
-  background: var(--inspector-chrome);
+  background: var(--vv-bg-muted);
 }
 
-.context-meter span {
+.context-meter > span,
+.context-meter .meter-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--inspector-accent);
+  background: var(--vv-accent);
+  transition: width 220ms var(--ease-out);
+}
+
+.meter-threshold-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--vv-warning);
 }
 
 .context-facts {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
 .context-window-bar {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .inspector-composition {
   display: flex;
-  height: 14px;
+  height: 12px;
   gap: 1px;
-  margin: 14px 0 10px;
+  margin: 10px 0 8px;
   overflow: hidden;
   border-radius: 3px;
-  background: var(--inspector-chrome);
+  background: var(--vv-bg-muted);
 }
 
 .inspector-composition > span {
   min-width: 2px;
   height: 100%;
+}
+
+.inspector-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 6px 0 12px;
+  color: var(--vv-text-secondary);
+  font-size: 11px;
+}
+
+.inspector-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inspector-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.inspector-legend b {
+  font-weight: 600;
+  color: var(--vv-text);
 }
 
 .inspector-facts {
@@ -2441,17 +2797,22 @@ defineExpose({
   display: flex;
   align-items: baseline;
   gap: 14px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--inspector-line);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--vv-border-subtle);
   font-size: 12px;
 }
 
+.inspector-facts > div:last-child {
+  border-bottom: 0;
+}
+
 .inspector-facts dt {
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
 }
 
 .inspector-facts dd {
   margin: 0 0 0 auto;
+  color: var(--vv-text);
   overflow-wrap: anywhere;
 }
 
@@ -2460,23 +2821,25 @@ defineExpose({
   align-items: flex-start;
   gap: 10px;
   width: 100%;
-  padding: 12px 0;
+  padding: 10px 6px;
   border: 0;
-  border-bottom: 1px solid var(--inspector-line);
+  border-bottom: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-xs);
   background: transparent;
-  color: var(--inspector-text);
+  color: var(--vv-text);
   text-align: left;
   cursor: pointer;
 }
 
 .noteworthy-event:hover {
-  color: var(--inspector-accent);
+  background: var(--vv-bg-hover);
+  color: var(--vv-accent-strong);
 }
 
 .noteworthy-event > svg {
   flex-shrink: 0;
   margin-top: 2px;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
 }
 
 .noteworthy-event > span {
@@ -2493,19 +2856,406 @@ defineExpose({
 
 .noteworthy-event small {
   display: block;
-  margin-top: 4px;
-  color: var(--inspector-muted);
+  margin-top: 3px;
+  color: var(--vv-text-tertiary);
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
+/* Context Tab Live Bar & Workbench */
+.live-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.live-context-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.live-context-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12px;
+}
+
+.live-context-ratio {
+  color: var(--vv-text-secondary);
+}
+
+.compact-feedback {
+  font-size: 11px;
+  color: var(--vv-accent-strong);
+}
+
+.live-context-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.workbench-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 10px;
+}
+
+.workbench-header h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.compare-checkbox {
+  font-size: 12px;
+  color: var(--vv-text-secondary);
+}
+
+.context-mobile-picker {
+  display: none;
+  margin-bottom: 10px;
+}
+
+.request-picker-select {
+  width: 100%;
+}
+
+.context-workbench {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+
+.context-request-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--vv-border);
+  background: var(--vv-bg-subtle);
+}
+
+.context-request-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--vv-border);
+  font-size: 12px;
+}
+
+.context-request-heading > span {
+  font-size: 10px;
+  color: var(--vv-text-tertiary);
+}
+
+.context-request-scroll {
+  max-height: 540px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.context-request-row {
+  display: block;
+  width: 100%;
+  padding: 10px 11px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--vv-border-subtle);
+  background: transparent;
+  color: var(--vv-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-request-row:hover {
+  background: var(--vv-bg-hover);
+}
+
+.context-request-row.selected {
+  background: var(--vv-bg-surface);
+  border-left-color: var(--vv-accent);
+  color: var(--vv-accent-strong);
+}
+
+.context-request-label,
+.context-request-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.context-request-label {
+  font-size: 12px;
+}
+
+.context-request-time {
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--vv-text-tertiary);
+}
+
+.context-request-purpose {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-muted);
+  color: var(--vv-text-secondary);
+  font-size: 9px;
+}
+
+.context-detail {
+  min-width: 0;
+  padding: 16px 18px;
+}
+
+.selected-request-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.selected-request-info h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--vv-text);
+}
+
+.selected-request-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 11px;
+  color: var(--vv-text-tertiary);
+}
+
+.selected-request-meta code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-secondary);
+  font-size: 10px;
+}
+
+.meta-chip {
+  padding: 1px 7px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-accent-soft);
+  color: var(--vv-accent-strong);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.context-diff-box {
+  margin: 14px 0 16px;
+  padding: 12px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
+}
+
+.context-diff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--vv-text-secondary);
+}
+
+.cat-dot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cat-dot-label i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.context-items-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 16px 0 12px;
+}
+
+.category-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.cat-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.cat-pill small {
+  color: var(--vv-text-tertiary);
+  font-size: 10px;
+}
+
+.cat-pill:hover {
+  border-color: var(--vv-border-strong);
+  color: var(--vv-text);
+}
+
+.cat-pill.active {
+  border-color: var(--vv-accent);
+  background: var(--vv-accent-soft);
+  color: var(--vv-accent-strong);
+}
+
+.context-items-collapse :deep(.ant-collapse-item) {
+  margin-bottom: 8px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-surface);
+  overflow: hidden;
+}
+
+.context-items-collapse :deep(.ant-collapse-header) {
+  padding: 9px 12px !important;
+  align-items: center !important;
+}
+
+.context-items-collapse :deep(.ant-collapse-content-box) {
+  padding: 0 !important;
+}
+
+.context-item-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  font-size: 11px;
+}
+
+.context-item-heading i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.context-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--vv-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.role-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-secondary);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.context-item-preview-inline {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vv-text-tertiary);
+}
+
+.context-item-tokens {
+  color: var(--vv-text-secondary);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.context-item-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--vv-border-subtle);
+  background: var(--vv-bg-subtle);
+}
+
+.context-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--vv-text-tertiary);
+}
+
+.context-item-preview-full {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-xs);
+  background: var(--vv-bg-surface);
+  color: var(--vv-text);
+  font-family: var(--vv-font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.snapshot-fallback-panel {
+  margin-bottom: 16px;
+}
+
+/* Timeline Tab */
 .timeline-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin: 14px 0 16px;
+  margin: 12px 0 16px;
 }
 
 .timeline-toolbar > .ant-input-affix-wrapper {
@@ -2523,25 +3273,25 @@ defineExpose({
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 14px;
-  background: var(--inspector-chrome);
-  color: var(--inspector-text);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text);
   font-size: 11px;
   cursor: pointer;
 }
 
 .event-detail {
-  margin: 14px 0 18px;
-  padding: 15px 16px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
-  background: var(--inspector-chrome);
+  margin: 12px 0 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
 }
 
 .event-detail-meta {
   margin: 4px 0 10px;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
@@ -2556,9 +3306,10 @@ defineExpose({
 .event-detail pre {
   margin: 10px 0;
   padding: 10px 12px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 5px;
-  background: var(--inspector-bg);
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-xs);
+  background: var(--vv-bg-subtle);
+  font-family: var(--vv-font-mono);
   font-size: 11px;
   line-height: 1.6;
   max-height: 220px;
@@ -2569,12 +3320,16 @@ defineExpose({
 
 .event-detail-actions {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 14px;
   margin-top: 10px;
 }
 
 .inspector-table-wrapper {
   overflow-x: auto;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
 }
 
 .inspector-table {
@@ -2585,111 +3340,123 @@ defineExpose({
 
 .inspector-table th,
 .inspector-table td {
-  padding: 10px 8px;
-  border-bottom: 1px solid var(--inspector-line);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--vv-border-subtle);
   text-align: left;
   vertical-align: top;
 }
 
-.inspector-table th {
-  color: var(--inspector-muted);
+.inspector-table.compact-table th,
+.inspector-table.compact-table td {
+  padding: 7px 10px;
   font-size: 11px;
-  font-weight: 400;
+}
+
+.inspector-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.inspector-table th {
+  color: var(--vv-text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
   white-space: nowrap;
+  background: var(--vv-bg-subtle);
 }
 
 .inspector-table td small {
   display: block;
   margin-top: 3px;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 10px;
   overflow-wrap: anywhere;
 }
 
 .inspector-table tr.selected-event {
-  background: var(--inspector-chrome);
+  background: var(--vv-bg-active);
 }
 
 .summary-cell {
   max-width: 260px;
   overflow: hidden;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Agents Tab */
 .agent-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 12px;
-  margin: 16px 0 20px;
+  margin: 14px 0 18px;
 }
 
 .agent-card {
   display: block;
   padding: 14px 16px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--inspector-text);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
+  color: var(--vv-text);
   text-align: left;
   cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
 }
 
 .agent-card:hover {
-  background: var(--inspector-hover);
+  background: var(--vv-bg-hover);
 }
 
 .agent-card.selected {
-  border-color: var(--inspector-accent);
+  border-color: var(--vv-accent);
+  box-shadow: 0 0 0 1px var(--vv-accent);
 }
 
 .agent-card small,
 .agent-card .agent-meta,
 .agent-card .agent-token-pair {
   display: block;
-  color: var(--inspector-muted);
+  color: var(--vv-text-tertiary);
   font-size: 11px;
 }
 
 .agent-card strong {
   display: block;
-  margin: 8px 0 6px;
+  margin: 7px 0 5px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .agent-card .agent-token-pair {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .agent-card .agent-token-pair b {
-  color: var(--inspector-text);
-  font-weight: 500;
+  color: var(--vv-text);
+  font-weight: 600;
 }
 
 .lane-heading {
-  margin-top: 22px;
+  margin-top: 20px;
 }
 
 .agent-lanes {
-  margin: 12px 0 22px;
-  padding: 14px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
+  margin: 10px 0 18px;
 }
 
 .agent-lane {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 10px 0;
+  margin: 8px 0;
 }
 
-.agent-lane > span {
-  width: 110px;
+.lane-label {
+  width: 118px;
   flex-shrink: 0;
   font-size: 11px;
+  color: var(--vv-text-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -2698,21 +3465,27 @@ defineExpose({
   flex: 1;
   min-width: 0;
   height: 22px;
-  border-radius: 3px;
-  background: var(--inspector-chrome);
+  border-radius: 4px;
+  background: var(--vv-bg-subtle);
 }
 
 .lane-segment {
   position: absolute;
   top: 3px;
   height: 16px;
-  min-width: 4px;
+  min-width: 5px;
   padding: 0;
   border: 0;
-  border-radius: 2px;
+  border-radius: 3px;
   background: #469ab5;
-  opacity: 0.85;
+  opacity: 0.82;
   cursor: pointer;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.lane-segment:hover,
+.lane-segment.active {
+  opacity: 1;
 }
 
 .lane-segment.is-parent {
@@ -2720,252 +3493,101 @@ defineExpose({
 }
 
 .lane-segment.danger {
-  background: #b4453c;
+  background: var(--vv-danger);
 }
 
 .agent-handoff {
-  margin: 16px 0;
-  padding: 15px 16px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
+  margin: 14px 0 18px;
 }
 
-.timing-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 28px;
-  margin: 8px 0 22px;
-}
-
-.timing-strip {
-  display: flex;
-  height: 16px;
-  gap: 1px;
-  margin: 14px 0;
-  overflow: hidden;
-  border-radius: 3px;
-}
-
-.timing-strip > span {
-  min-width: 3px;
-  height: 100%;
-}
-
-.timing-stage-list > div {
+.handoff-steps {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--inspector-line);
-  font-size: 12px;
+  margin: 14px 0;
 }
 
-.timing-stage-list > div > span {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.handoff-step {
   flex: 1;
   min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
 }
 
-.timing-stage-list i {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
+.handoff-step strong {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vv-text);
+}
+
+.handoff-step span {
+  font-size: 11px;
+  color: var(--vv-text-tertiary);
+}
+
+.handoff-arrow {
+  color: var(--vv-text-tertiary);
   flex-shrink: 0;
 }
 
-.timing-stage-list .count-tag {
-  color: var(--inspector-muted);
-  font-size: 10px;
-}
-
-.timing-stage-list b {
-  font-weight: 500;
-}
-
-.timing-stage-list > div > small {
-  width: 46px;
-  text-align: right;
-  color: var(--inspector-muted);
-  font-size: 11px;
-}
-
-.timing-gap {
+.inspector-parent-card {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 11px 0;
-  border: 0;
-  border-bottom: 1px solid var(--inspector-line);
-  background: transparent;
-  color: var(--inspector-text);
-  text-align: left;
-  cursor: pointer;
+  gap: 10px;
+  margin: 18px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
 }
 
-.timing-gap:hover {
-  color: var(--inspector-accent);
+.parent-icon {
+  color: var(--vv-accent-strong);
+  flex-shrink: 0;
 }
 
-.timing-gap > span {
+.parent-info {
   min-width: 0;
 }
 
-.timing-gap strong {
+.parent-info strong {
   display: block;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.timing-gap small {
-  display: block;
-  margin-top: 4px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.timing-gap b {
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.timing-chart-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 24px 0 12px;
-}
-
-.timing-chart-heading h3 {
-  margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 
-.timing-chart-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.timing-children-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.timing-waterfall-scroll {
-  overflow: auto;
-  border: 1px solid var(--inspector-line);
-  border-radius: 6px;
-}
-
-.timing-waterfall {
-  width: 100%;
-  min-width: 520px;
-}
-
-.timing-selected-detail {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 0 18px;
-  padding: 10px 12px;
-  border: 1px solid var(--inspector-line);
-  border-radius: 5px;
-  color: var(--inspector-muted);
-  font-size: 11px;
-}
-
-.timing-selected-detail strong {
-  color: var(--inspector-text);
-  font-weight: 500;
-}
-
-.timing-selected-detail .mono {
-  margin-left: auto;
-  color: var(--inspector-text);
-}
-
-.timing-reference-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 32px;
-  margin: 22px 0 26px;
-}
-
-.timing-wall-strip {
-  display: flex;
-  height: 18px;
-  gap: 1px;
-  margin: 18px 0;
-}
-
-.timing-wall-strip button {
-  min-width: 2px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  cursor: pointer;
-}
-
-.timing-detail-facts {
-  margin: 0;
-}
-
-.timing-detail-facts > div {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--inspector-line);
-}
-
-.timing-detail-facts dt {
-  color: var(--inspector-muted);
-}
-
-.timing-detail-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.timing-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 22px;
-}
-
-.timing-request-table strong {
-  display: block;
-  font-weight: 500;
-}
-
-.timing-request-table small {
-  display: block;
-  margin-top: 4px;
-  color: var(--inspector-muted);
+.parent-info code {
   font-size: 10px;
+  color: var(--vv-text-tertiary);
+}
+
+.inspector-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 16px;
+  padding: 11px 13px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-surface);
+  color: var(--vv-text-secondary);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.inspector-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--vv-text-tertiary);
 }
 
 .inspector-empty {
-  padding: 22px 0;
-  color: var(--inspector-muted);
+  padding: 20px 0;
+  color: var(--vv-text-tertiary);
   font-size: 12px;
   text-align: center;
 }
@@ -2973,6 +3595,43 @@ defineExpose({
 .inspector-empty.compact {
   padding: 14px 10px;
   margin: 0;
+}
+
+/* Drawers & Guide Modal */
+.raw-drawer-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.raw-json-pre {
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text);
+  font-size: 11px;
+  line-height: 1.6;
+  max-height: calc(100vh - 230px);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inspector-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--vv-text);
 }
 
 .inspector-guide dt {
@@ -2987,22 +3646,20 @@ defineExpose({
 
 .inspector-guide dd {
   margin: 0;
-  color: var(--inspector-muted);
+  color: var(--vv-text-secondary);
   font-size: 12px;
   line-height: 1.7;
 }
 
 @container task-inspector (max-width: 900px) {
   .overview-explorer.has-items {
-    grid-template-columns: 164px minmax(0, 1fr);
-    gap: 18px;
+    grid-template-columns: 170px minmax(0, 1fr);
+    gap: 14px;
   }
 
   .inspector-overview-grid,
-  .timing-summary,
-  .timing-reference-summary {
+  .comparison-sides {
     grid-template-columns: minmax(0, 1fr);
-    gap: 22px;
   }
 }
 
@@ -3013,22 +3670,16 @@ defineExpose({
   }
 
   .inspector-content {
-    padding: 18px 16px 28px;
+    padding: 16px 16px 28px;
   }
 
-  .inspector-read-time {
+  .inspector-freshness {
     display: none;
   }
 
   .inspector-metrics,
   .inspector-metrics.context-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  .inspector-metrics > div {
-    padding-left: 0;
-    border-left: 0;
   }
 
   .overview-explorer.has-items {
@@ -3037,17 +3688,38 @@ defineExpose({
 
   .overview-sidebar {
     position: static;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
 
   .overview-sidebar-scroll {
     max-height: 180px;
   }
-}
 
-.theme-dark .task-inspector {
-  --inspector-line: #30363b;
-  --inspector-chrome: #ffffff08;
-  --inspector-hover: #ffffff10;
+  .context-request-sidebar {
+    display: none;
+  }
+
+  .context-mobile-picker {
+    display: block;
+  }
+
+  .context-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .handoff-steps {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .handoff-arrow {
+    align-self: center;
+    transform: rotate(90deg);
+  }
+
+  .live-context-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 </style>

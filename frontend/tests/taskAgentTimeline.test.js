@@ -191,6 +191,38 @@ test('non-streaming reasoning never renders as a standalone compact row', async 
   assert.equal(rows.find(row => row.kind === 'history')?.entries[0].id, 'thought')
 })
 
+test('completed reasoning separated from tools by intermediate assistant text folds into activity instead of leaking', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskConversationRows([
+    { id: 'u1', kind: 'user', turn_id: 'one', text: '介绍这个专利', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'r1', kind: 'reasoning', turn_id: 'one', cycle: 1, text: 'We need respond in Chinese', final: true, created_at: '2026-11-05T01:00:01Z' },
+    { id: 'a1', kind: 'assistant', turn_id: 'one', cycle: 1, text: '我先读取技术交底书。', final: false, created_at: '2026-11-05T01:00:02Z' },
+    { id: 't1', kind: 'tool', turn_id: 'one', cycle: 1, status: 'success', created_at: '2026-11-05T01:00:03Z' },
+    { id: 'r2', kind: 'reasoning', turn_id: 'one', cycle: 2, text: 'Next step', final: true, created_at: '2026-11-05T01:00:04Z' },
+    { id: 't2', kind: 'tool', turn_id: 'one', cycle: 2, status: 'success', created_at: '2026-11-05T01:00:05Z' },
+    { id: 'r3', kind: 'reasoning', turn_id: 'one', cycle: 3, text: 'live thought', isStreaming: true, final: false, created_at: '2026-11-05T01:00:06Z' },
+  ], { taskStatus: 'PROCESSING' })
+  assert.equal(rows.some(row => row.kind === 'reasoning' && !row.isStreaming), false)
+  assert.deepEqual(rows.map(row => row.kind), ['user', 'activity', 'assistant', 'reasoning'])
+  assert.equal(rows[1].id, 'activity:t1')
+  assert.deepEqual(rows[1].entries.map(item => item.id), ['r1', 't1', 'r2', 't2'])
+  assert.equal(rows[3].id, 'r3')
+  assert.equal(rows[3].isStreaming, true)
+})
+
+test('completed reasoning trailing after activity folds into the preceding activity while streaming final text', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskConversationRows([
+    { id: 't1', kind: 'tool', turn_id: 'one', cycle: 1, status: 'success', created_at: '2026-11-05T01:00:01Z' },
+    { id: 'a1', kind: 'assistant', turn_id: 'one', cycle: 1, text: '中间说明', final: false, created_at: '2026-11-05T01:00:02Z' },
+    { id: 'r2', kind: 'reasoning', turn_id: 'one', cycle: 2, text: 'finished final thought', isStreaming: false, created_at: '2026-11-05T01:00:03Z' },
+    { id: 'a2', kind: 'assistant', turn_id: 'one', cycle: 2, text: '正在输出最终内容', final: false, isStreaming: true, created_at: '2026-11-05T01:00:04Z' },
+  ], { taskStatus: 'PROCESSING' })
+  assert.equal(rows.some(row => row.kind === 'reasoning'), false)
+  const activity = rows.find(row => row.kind === 'activity')
+  assert.deepEqual(activity.entries.map(item => item.id), ['t1', 'r2'])
+})
+
 test('terminal tasks collapse an incomplete tail while an active task keeps it visible', async () => {
   const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
   const entries = [
@@ -370,4 +402,55 @@ test('buildTaskInsightSummary handles empty, null, and invalid metrics honestly 
   assert.equal(summary.failureCount, 0)
   assert.equal(formatInspectorCompact(null), '—')
   assert.equal(formatInspectorDuration(null), '—')
+})
+
+test('classifyToolOperation categorizes command, read, search, edit, and fallback tool operations accurately', async () => {
+  const { classifyToolOperation } = await import('../src/utils/taskAgentTimeline.js')
+  assert.equal(classifyToolOperation({ tool_name: 'bash' }), 'command')
+  assert.equal(classifyToolOperation({ tool_name: 'check_background_command' }), 'command')
+  assert.equal(classifyToolOperation({ tool_name: 'stop_background_command' }), 'command')
+  assert.equal(classifyToolOperation({ tool_name: 'read_file' }), 'read')
+  assert.equal(classifyToolOperation({ tool_name: 'view_file' }), 'read')
+  assert.equal(classifyToolOperation({ tool_name: 'skill_preview_file' }), 'read')
+  assert.equal(classifyToolOperation({ tool_name: 'list_directory' }), 'read')
+  assert.equal(classifyToolOperation({ tool_name: 'grep' }), 'search')
+  assert.equal(classifyToolOperation({ tool_name: 'glob' }), 'search')
+  assert.equal(classifyToolOperation({ tool_name: 'search_files' }), 'search')
+  assert.equal(classifyToolOperation({ tool_name: 'knowledge_search' }), 'search')
+  assert.equal(classifyToolOperation({ tool_name: 'web_search' }), 'search')
+  assert.equal(classifyToolOperation({ tool_name: 'write_file' }), 'edit')
+  assert.equal(classifyToolOperation({ tool_name: 'edit_file' }), 'edit')
+  assert.equal(classifyToolOperation({ tool_name: 'apply_patch' }), 'edit')
+  assert.equal(classifyToolOperation({ tool_name: 'todo_write' }), 'edit')
+  assert.equal(classifyToolOperation({ tool_name: 'activate_skill' }), 'tool')
+  assert.equal(classifyToolOperation({ tool_name: 'mcp__srv__query' }), 'tool')
+  assert.equal(classifyToolOperation(null), 'tool')
+})
+
+test('summarizeActivityGroup aggregates category counts, errors, active running tool, reasoning count, and honest duration', async () => {
+  const { summarizeActivityGroup } = await import('../src/utils/taskAgentTimeline.js')
+  const items = [
+    { id: 'r1', kind: 'reasoning', text: 'Plan steps' },
+    { id: 't1', kind: 'tool', tool_name: 'read_file', status: 'success', duration_ms: 140 },
+    { id: 't2', kind: 'tool', tool_name: 'grep', status: 'success', duration_ms: 60 },
+    { id: 't3', kind: 'tool', tool_name: 'bash', status: 'error', duration_ms: 800 },
+    { id: 't4', kind: 'tool', tool_name: 'edit_file', status: 'running', arguments: { path: 'src/app.js' } },
+    { id: 't5', kind: 'tool', tool_name: 'mcp__srv__run', status: 'unknown', mcp_run: { status: 'UNKNOWN', dispatch_uncertain: true } },
+  ]
+  const summary = summarizeActivityGroup(items)
+  assert.deepEqual(summary.counts, { command: 1, read: 1, search: 1, edit: 1, tool: 1 })
+  assert.equal(summary.errorCount, 2)
+  assert.equal(summary.runningCount, 1)
+  assert.equal(summary.activeItem?.id, 't4')
+  assert.equal(summary.totalDurationMs, 1000)
+  assert.equal(summary.toolCount, 5)
+  assert.equal(summary.reasoningCount, 1)
+
+  const unmeasured = summarizeActivityGroup([
+    { id: 'u1', kind: 'tool', tool_name: 'read_file', status: 'success' },
+  ])
+  assert.equal(unmeasured.totalDurationMs, null)
+  assert.equal(unmeasured.toolCount, 1)
+  assert.equal(unmeasured.errorCount, 0)
+  assert.equal(unmeasured.activeItem, null)
 })

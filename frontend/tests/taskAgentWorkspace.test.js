@@ -52,8 +52,9 @@ test('workspace tabs preserve independent previews, reject stale task responses 
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__workspaceAPI(action,payload)',
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
     '@/components/TextOutput.vue': 'import {h} from "vue";export default{props:["text"],setup:props=>()=>h("RenderedText",{},props.text)}',
+    '@/views/Workspace/TaskAgent/components/WorkspaceSubtaskTree.vue': 'import {h} from "vue";export default{props:["subtasks","selectedKey","searchable","emptyText"],emits:["select"],setup:(props,{emit})=>()=>h("SubtaskTreeStub",{subtasks:props.subtasks,selectedKey:props.selectedKey,searchable:props.searchable,emptyText:props.emptyText,onSelect:item=>emit("select",item)})}',
     '/workspace-markdown.js': 'import {h} from "vue";export default{props:["source","options"],setup:props=>()=>h("SafeMarkdown",{options:props.options},props.source)}',
-    '@/icons': 'export const DocDetail={render:()=>null},FolderOpen=DocDetail,Refresh=DocDetail,CheckOne=DocDetail,CircleFourLine=DocDetail,LoadingFour=DocDetail,Plus=DocDetail,Close=DocDetail,OffScreenOne=DocDetail,FullScreenOne=DocDetail,Tool=DocDetail,Robot=DocDetail,ListOne=DocDetail; export const Delete=DocDetail,Undo=DocDetail,Star=DocDetail,Down=DocDetail,OpenExternal=DocDetail;',
+    '@/icons': 'export const DocDetail={render:()=>null},FolderOpen=DocDetail,Refresh=DocDetail,CheckOne=DocDetail,CircleFourLine=DocDetail,LoadingFour=DocDetail,Plus=DocDetail,Close=DocDetail,OffScreenOne=DocDetail,FullScreenOne=DocDetail,Tool=DocDetail,Robot=DocDetail,ListOne=DocDetail,RadarThree=DocDetail,Right=DocDetail; export const Delete=DocDetail,Undo=DocDetail,Star=DocDetail,Down=DocDetail,OpenExternal=DocDetail;',
     '/workspace-message.js': 'export const message={error:()=>{}}',
   }
   const server=await createServer({configFile:false,root:fileURLToPath(new URL('..',import.meta.url)),plugins:[{name:'workspace-tabs-test',resolveId:id=> Object.hasOwn(modules,id)?id:undefined,load:id=>modules[id]}],server:{middlewareMode:true,hmr:false,ws:false},optimizeDeps:{noDiscovery:true},appType:'custom'})
@@ -78,7 +79,7 @@ test('workspace tabs preserve independent previews, reject stale task responses 
     app=renderer().createApp({render:()=>h(component,{ref:vm,taskId:taskId.value,entries:entries.value})})
     const messages=JSON.parse(await readFile(new URL('../src/locales/zh-CN.json',import.meta.url),'utf8'))
     app.use(createI18n({legacy:false,locale:'zh-CN',messages:{'zh-CN':messages}}))
-    for(const name of ['AButton','AInput','AAlert','AEmpty','ASpin','ASelect','ARadioGroup','ARadioButton'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,slots.default?.())})
+    for(const name of ['AButton','AInput','AAlert','AEmpty','ASpin','ASelect','ARadioGroup','ARadioButton','ADropdown','AMenu','AMenuItem'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,[slots.default?.(),slots.overlay?.()])})
     const root={children:[]};app.mount(root);await flush()
     vm.value.showPreview('outputs/slow.md');await flush()
     vm.value.showPreview('outputs/other.md');await flush()
@@ -153,7 +154,8 @@ test('Project workspace browses without a task and isolates same-named files and
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__projectWorkspaceAPI(action,payload)',
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
     '@/components/TextOutput.vue': 'import {h} from "vue";export default{props:["text"],setup:props=>()=>h("RenderedText",{},props.text)}',
-    '@/icons': 'export const DocDetail={render:()=>null},FolderOpen=DocDetail,Refresh=DocDetail,CheckOne=DocDetail,CircleFourLine=DocDetail,LoadingFour=DocDetail,Plus=DocDetail,Close=DocDetail,OffScreenOne=DocDetail,FullScreenOne=DocDetail,Tool=DocDetail,Robot=DocDetail,ListOne=DocDetail; export const Delete=DocDetail,Undo=DocDetail,Star=DocDetail,Down=DocDetail,OpenExternal=DocDetail;',
+    '@/views/Workspace/TaskAgent/components/WorkspaceSubtaskTree.vue': 'import {h} from "vue";export default{props:["subtasks","selectedKey","searchable","emptyText"],emits:["select"],setup:(props,{emit})=>()=>h("SubtaskTreeStub",{subtasks:props.subtasks,selectedKey:props.selectedKey,searchable:props.searchable,emptyText:props.emptyText,onSelect:item=>emit("select",item)})}',
+    '@/icons': 'export const DocDetail={render:()=>null},FolderOpen=DocDetail,Refresh=DocDetail,CheckOne=DocDetail,CircleFourLine=DocDetail,LoadingFour=DocDetail,Plus=DocDetail,Close=DocDetail,OffScreenOne=DocDetail,FullScreenOne=DocDetail,Tool=DocDetail,Robot=DocDetail,ListOne=DocDetail,RadarThree=DocDetail,Right=DocDetail; export const Delete=DocDetail,Undo=DocDetail,Star=DocDetail,Down=DocDetail,OpenExternal=DocDetail;',
     '/workspace-message.js': 'export const message={error:()=>{}}',
   }
   const server=await createServer({configFile:false,root:fileURLToPath(new URL('..',import.meta.url)),plugins:[{name:'project-workspace-test',resolveId:id=> Object.hasOwn(modules,id)?id:undefined,load:id=>modules[id]}],server:{middlewareMode:true,hmr:false,ws:false},optimizeDeps:{noDiscovery:true},appType:'custom'})
@@ -173,7 +175,7 @@ test('Project workspace browses without a task and isolates same-named files and
     app=renderer().createApp({render:()=>h(component,{ref:vm,projectId:projectId.value,project:project.value})})
     const messages=JSON.parse(await readFile(new URL('../src/locales/zh-CN.json',import.meta.url),'utf8'))
     app.use(createI18n({legacy:false,locale:'zh-CN',messages:{'zh-CN':messages}}))
-    for(const name of ['AButton','AInput','AAlert','AEmpty','ASpin','ASelect','ARadioGroup','ARadioButton'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,slots.default?.())})
+    for(const name of ['AButton','AInput','AAlert','AEmpty','ASpin','ASelect','ARadioGroup','ARadioButton','ADropdown','AMenu','AMenuItem'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,[slots.default?.(),slots.overlay?.()])})
     const root={children:[]};app.mount(root);await flush()
     vm.value.showPreview('project-files/0/same.md');await flush()
     projectId.value='two';project.value={roots:['E:/two','E:/shared']};await flush()
@@ -195,4 +197,73 @@ test('Project workspace browses without a task and isolates same-named files and
     assert.equal(calls.at(-1).payload.project_id,'two')
     assert(calls.every(call=>call.action.startsWith('project_')))
   } finally {app?.unmount();await server.close();delete globalThis.__projectWorkspaceAPI}
+})
+
+test('workspace shows plan/subtasks count badges, all-tabs overflow menu, and integrates WorkspaceSubtaskTree with detail preview', async () => {
+  const modules = {
+    '@/components/IconButton.vue': iconButtonFixture,
+    '/workspace-subtasks-test.js': (await componentSource('../src/views/Workspace/TaskAgent/TaskAgentWorkspace.vue', 'workspace-subtasks')).replace("'ant-design-vue'", "'/workspace-message.js'").replace("'vue-markdown-render'", "'/workspace-markdown.js'"),
+    '@/api/taskAgent': 'export const taskAgentAPI=async()=>({status:200,data:{files:[],limited:false}})',
+    '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
+    '@/components/TextOutput.vue': 'import {h} from "vue";export default{props:["text"],setup:props=>()=>h("RenderedText",{},props.text)}',
+    '@/views/Workspace/TaskAgent/components/WorkspaceSubtaskTree.vue': 'import {h} from "vue";export default{props:["subtasks","selectedKey","searchable","emptyText"],emits:["select"],setup:(props,{emit})=>()=>h("SubtaskTreeStub",{subtasks:props.subtasks,selectedKey:props.selectedKey,searchable:props.searchable,emptyText:props.emptyText,onSelect:item=>emit("select",item)})}',
+    '/workspace-markdown.js': 'import {h} from "vue";export default{props:["source","options"],setup:props=>()=>h("SafeMarkdown",{},props.source)}',
+    '@/icons': 'export const DocDetail={render:()=>null},FolderOpen=DocDetail,Refresh=DocDetail,CheckOne=DocDetail,CircleFourLine=DocDetail,LoadingFour=DocDetail,Plus=DocDetail,Close=DocDetail,OffScreenOne=DocDetail,FullScreenOne=DocDetail,Tool=DocDetail,Robot=DocDetail,ListOne=DocDetail,RadarThree=DocDetail,Right=DocDetail; export const Delete=DocDetail,Undo=DocDetail,Star=DocDetail,Down=DocDetail,OpenExternal=DocDetail;',
+    '/workspace-message.js': 'export const message={error:()=>{}}',
+  }
+  const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), plugins: [{ name: 'workspace-subtasks-test', resolveId: id => Object.hasOwn(modules, id) ? id : undefined, load: id => modules[id] }], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
+  let app
+  try {
+    const vm = ref(null)
+    const todos = [{ id: '1', title: 'Done step', status: 'completed' }, { id: '2', title: 'Next step', status: 'pending' }]
+    const entries = [
+      { id: 'sub-1', kind: 'sub_agent', child_session_id: 'child_1', title: 'Research API', agent_name: 'Researcher', status: 'completed', duration_ms: 1500, final_output: 'Research complete' },
+      { id: 'sub-2', kind: 'sub_agent', child_session_id: 'child_2', title: 'Run tests', agent_name: 'Tester', status: 'failed', error: '2 specs failed' },
+    ]
+    const component = (await server.ssrLoadModule('/workspace-subtasks-test.js')).default
+    app = renderer().createApp({ render: () => h(component, { ref: vm, taskId: 'task-sub', todos, entries }) })
+    const messages = JSON.parse(await readFile(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
+    for (const name of ['AButton', 'AInput', 'AAlert', 'AEmpty', 'ASpin', 'ASelect', 'ARadioGroup', 'ARadioButton', 'ADropdown', 'AMenu', 'AMenuItem']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
+    }
+    const root = { children: [] }
+    app.mount(root)
+    await flush()
+
+    // Single tab -> all-tabs dropdown not rendered
+    assert.equal(findAll(root, n => n.type === 'ADropdown').length, 0)
+
+    // Open plan + subtasks tabs -> badges & all-tabs dropdown appear
+    vm.value.launch('plan')
+    vm.value.launch('subtasks')
+    await flush()
+
+    const planTab = findAll(root, n => n.props?.role === 'tab' && textOf(n).includes('1/2'))[0]
+    assert.ok(planTab, 'Expected plan tab badge 1/2')
+    const subtasksTab = findAll(root, n => n.props?.role === 'tab' && textOf(n).includes('2'))[0]
+    assert.ok(subtasksTab, 'Expected subtasks tab badge 2')
+    assert.equal(findAll(root, n => n.type === 'ADropdown').length, 1)
+
+    // WorkspaceSubtaskTree receives normalized subtasks & switching selection updates detail pane
+    const tree = findAll(root, n => n.type === 'SubtaskTreeStub')[0]
+    assert.ok(tree)
+    assert.equal(tree.props.subtasks.length, 2)
+    assert.equal(tree.props.searchable, true)
+    assert.equal(tree.props.selectedKey, 'child_1')
+    assert.match(textOf(root), /Research complete/)
+
+    tree.props.onSelect(tree.props.subtasks[1])
+    await flush()
+    assert.equal(findAll(root, n => n.type === 'SubtaskTreeStub')[0].props.selectedKey, 'child_2')
+    assert.equal(findAll(root, n => n.type === 'AAlert')[0].props.message, '2 specs failed')
+
+    // All-tabs dropdown switches back to plan tab
+    const menu = findAll(root, n => n.type === 'AMenu')[0]
+    menu.props.onClick({ key: 'plan' })
+    await flush()
+    assert.match(textOf(root), /Done step/)
+  } finally {
+    app?.unmount(); await server.close()
+  }
 })

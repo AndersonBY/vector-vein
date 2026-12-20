@@ -37,6 +37,41 @@ def test_invalid_mode_and_sibling_prefix_are_not_trusted(tmp_path):
     assert outside_workspace(tmp_path / 'task', str(tmp_path / 'task-other/file'))
 
 
+def test_workbench_permission_preference_api_persists_and_validates(monkeypatch):
+    from api.task_agent_api import TaskAgentAPI
+    import api.task_agent_api as task_agent_api_module
+    import utilities.config as config_pkg
+
+    class MemoryConfig:
+        def __init__(self):
+            self.values = {}
+
+        def get(self, key, default=None):
+            return self.values.get(key, default)
+
+        def save(self, key, value):
+            self.values[key] = value
+
+    settings = MemoryConfig()
+    monkeypatch.setattr(config_pkg, 'config', settings)
+    monkeypatch.setattr(task_agent_api_module, 'task_agent_service', lambda: SimpleNamespace(list_profiles=lambda: [{'agent_id': 'general', 'permission_mode': 'auto'}]))
+
+    api = TaskAgentAPI()
+    assert api.profiles({})['data']['preferred_permission_mode'] is None
+    assert api.set_permission_preference({'permission_mode': 'invalid'})['status'] == 400
+    assert api.set_permission_preference({'permission_mode': True})['status'] == 400
+    assert settings.values == {}
+
+    saved = api.set_permission_preference({'permission_mode': 'full'})
+    assert saved['status'] == 200
+    assert saved['data'] == {'permission_mode': 'full'}
+    assert settings.get('task_agent.permission_mode') == 'full'
+    assert api.profiles({})['data']['preferred_permission_mode'] == 'full'
+
+    settings.save('task_agent.permission_mode', 'corrupted')
+    assert api.profiles({})['data']['preferred_permission_mode'] is None
+
+
 class PermissionModel(ScenarioModelHandler):
     reviews = []
     def do_POST(self):

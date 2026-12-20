@@ -55,10 +55,12 @@ const baseDetailModules = async () => ({
   '@/views/Workspace/TaskAgent/TaskAgentPermissions.vue': 'import {h} from "vue"; export default {props:["modelValue","disabled"],emits:["update:modelValue"],setup:(props,{emit})=>()=>h("PermissionsStub",{modelValue:props.modelValue,disabled:props.disabled,onChange:val=>emit("update:modelValue",val)})}',
   '@/views/Workspace/TaskAgent/TaskAgentContextUsage.vue': 'import {h} from "vue"; export default {props:["taskId","tokenUsage","contextWindow","disabled"],emits:["refresh"],setup:(props,{emit})=>()=>h("ContextUsageStub",{taskId:props.taskId,tokenUsage:props.tokenUsage,contextWindow:props.contextWindow,disabled:props.disabled,onRefresh:()=>emit("refresh")})}',
   '@/views/Workspace/TaskAgent/TaskAgentModelError.vue': 'import {h} from "vue"; export default {props:["failure","modelConfig"],setup:props=>()=>h("ModelErrorStub",{failure:props.failure,modelConfig:props.modelConfig})}',
+  '@/views/Workspace/TaskAgent/components/TaskAgentTurnNavigation.vue': 'import {h} from "vue"; export default {props:["turns","activeTurnId"],emits:["select"],setup:(props,{emit})=>()=>h("TurnNavStub",{turns:props.turns,activeTurnId:props.activeTurnId,onSelect:id=>emit("select",id)})}',
+  '@/views/Workspace/TaskAgent/components/TaskDetailOverviewDrawer.vue': 'import {h} from "vue"; export default {props:["open","task","detail","runtimeSettings","cycleCount","isFavorite"],emits:["update:open","open-inspector","rename","toggle-favorite"],setup:(props,{emit})=>()=>h("OverviewDrawerStub",{open:props.open,task:props.task,detail:props.detail,isFavorite:props.isFavorite,onOpenInspector:()=>emit("open-inspector"),onRename:()=>emit("rename"),onToggleFavorite:()=>emit("toggle-favorite")})}',
   '@/components/ModelPicker.vue': 'import {h} from "vue"; export default {props:["model","modelProvider","preference","reasoningEffort","options","saveSelection","loading","disabled"],setup:props=>()=>h("ModelPickerStub",{model:props.model,modelProvider:props.modelProvider,reasoningEffort:props.reasoningEffort,disabled:props.disabled,loading:props.loading,saveSelection:props.saveSelection})}',
   '@/utils/common': 'export const getChatModelOptions=()=>[{value:"Local",label:"Local",children:[{value:"gpt-4.1",label:"GPT-4.1"},{value:"claude-sonnet",label:"Claude Sonnet"}]}]',
   '@/stores/modelCatalog': 'export const useModelCatalogStore=()=>({ensureLoaded:()=>{globalThis.__catalogLoaded=(globalThis.__catalogLoaded||0)+1}})',
-  '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
+  '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
   '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
   '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
   '/task-message-test.js': 'export const message={error:m=>globalThis.__msgErrors?.push(m),success:m=>globalThis.__msgSuccess?.push(m),warning:m=>globalThis.__msgWarnings?.push(m)}',
@@ -75,7 +77,7 @@ test('detail answers the displayed question, retries the same request and ignore
     '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentWorkflowRuns.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentInteraction.vue': 'import {h} from "vue"; export default {props:["question","busy","disabled"],emits:["answer","approve"],setup:(props,{emit})=>()=>h("Question",{question:props.question,disabled:props.disabled,onAnswer:action=>emit("answer",action)})}',
-    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
+    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__taskAPI(action,payload)',
     '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
@@ -110,7 +112,7 @@ test('detail answers the displayed question, retries the same request and ignore
     await router.push('/task/task');await router.isReady()
     app=renderer().createApp({render:()=>h(component)})
     app.use(router);app.use(createI18n({legacy:false,locale:'zh-CN',messages:{'zh-CN':messages}}))
-    for(const name of ['AButton','ASpace','ASpin','ASkeleton','AAlert','AEmpty','APopconfirm','AModal','ATextarea'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,slots.default?.())})
+    for(const name of ['AButton','ASpace','ASpin','ASkeleton','AAlert','AEmpty','APopconfirm','AModal','ATextarea','AInput','ADropdown','AMenu','AMenuItem','AMenuDivider'])app.component(name,{inheritAttrs:false,setup:(_,{attrs,slots})=>()=>h(name,attrs,[slots.default?.(),slots.overlay?.()])})
     const root={children:[]};app.mount(root);await flush();await flush()
     assert.equal(textOf(findAll(root,n=>n.type==='h1')[0]),'task')
     assert.match(textOf(findAll(root,n=>String(n.props?.class).includes('overview-cycles'))[0]),/无上限/)
@@ -151,7 +153,7 @@ test('detail handles parked unknown MCP provider wait by disabling follow-up and
     '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentWorkflowRuns.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentInteraction.vue': empty,
-    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
+    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__taskMcpWaitAPI(action,payload)',
     '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
@@ -203,8 +205,8 @@ test('detail handles parked unknown MCP provider wait by disabling follow-up and
     app = renderer().createApp({ render: () => h(component) })
     app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
     app.component('ATextarea', { props: ['value', 'disabled'], emits: ['update:value'], setup: (props, { emit, attrs }) => () => h('ATextarea', { ...attrs, value: props.value, disabled: props.disabled, 'onUpdate:value': value => emit('update:value', value) }) })
-    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal']) {
-      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, slots.default?.()) })
+    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'AInput', 'ADropdown', 'AMenu', 'AMenuItem', 'AMenuDivider']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
     }
     const root = { children: [] }; app.mount(root); await flush(); await flush()
 
@@ -241,7 +243,7 @@ test('detail approval scopes planned tool arguments to exact turnId and does not
     '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentWorkflowRuns.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentInteraction.vue': 'import {h} from "vue"; export default {props:["question","busy","disabled"],emits:["answer","approve"],setup:(props,{emit})=>()=>h("ApprovalBox",{question:props.question,onApprove:decision=>emit("approve",decision)})}',
-    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
+    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__taskApprovalScopeAPI(action,payload)',
     '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
@@ -297,8 +299,8 @@ test('detail approval scopes planned tool arguments to exact turnId and does not
     await router.push('/task/task-dup-call'); await router.isReady()
     app = renderer().createApp({ render: () => h(component) })
     app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
-    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea']) {
-      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, slots.default?.()) })
+    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea', 'AInput', 'ADropdown', 'AMenu', 'AMenuItem', 'AMenuDivider']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
     }
     const root = { children: [] }; app.mount(root); await flush(); await flush()
 
@@ -327,7 +329,7 @@ test('detail shows bottom thinking indicator after live output while active, rep
     '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': empty,
     '@/views/Workspace/TaskAgent/TaskAgentWorkflowRuns.vue': 'import {h} from "vue"; export default {props:["runs"],setup:()=>()=>h("WorkflowRunsStub")}',
     '@/views/Workspace/TaskAgent/TaskAgentInteraction.vue': 'import {h} from "vue"; export default {props:["question","busy","disabled"],emits:["answer","approve"],setup:props=>()=>h("InteractionStub",{question:props.question})}',
-    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
+    '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
     '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__taskThinkingStopAPI(action,payload)',
     '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
     '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
@@ -400,8 +402,8 @@ test('detail shows bottom thinking indicator after live output while active, rep
     await router.push('/task/task-polish'); await router.isReady()
     app = renderer().createApp({ render: () => h(component) })
     app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
-    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea']) {
-      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, slots.default?.()) })
+    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea', 'AInput', 'ADropdown', 'AMenu', 'AMenuItem', 'AMenuDivider']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
     }
     const root = { children: [] }; app.mount(root); await flush(); await flush()
 
@@ -622,8 +624,8 @@ test('detail renders runtime settings toolbar across active, question, approval,
     await router.push('/task/task-live'); await router.isReady()
     app = renderer().createApp({ render: () => h(component) })
     app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
-    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea']) {
-      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, slots.default?.()) })
+    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea', 'AInput', 'ADropdown', 'AMenu', 'AMenuItem', 'AMenuDivider']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
     }
     const root = { children: [] }; app.mount(root); await flush(); await flush()
 
@@ -782,5 +784,237 @@ test('detail renders runtime settings toolbar across active, question, approval,
     app?.unmount(); await server.close(); globalThis.window = originalWindow
     delete globalThis.__taskRuntimeSettingsAPI; delete globalThis.__catalogLoaded
     delete globalThis.__msgSuccess; delete globalThis.__msgWarnings; delete globalThis.__msgErrors
+  }
+})
+
+test('detail wires More menu actions (favorite, rename, overview drawer, insights) and TurnNavigation for multi-turn threads', async () => {
+  const modules = {
+    '@/components/IconButton.vue': iconButtonFixture,
+    ...(await baseDetailModules()),
+    '/detail-parity-test.js': (await componentSource('../src/views/Workspace/TaskAgent/TaskAgentDetail.vue', 'task-detail-parity')).replaceAll("'./TaskAgent", "'@/views/Workspace/TaskAgent/TaskAgent").replace("'ant-design-vue'", "'/task-message-test.js'"),
+    '@/views/Workspace/TaskAgent/TaskAgentWorkspace.vue': 'import {h} from "vue"; export default {setup(_,{expose}){expose({launch:kind=>globalThis.__wsLaunched.push(kind),showPreview:()=>{},openTool:()=>{},openSubtask:()=>{}}); return ()=>h("WorkspaceStub")}}',
+    '@/api/taskAgent': 'export const taskAgentAPI=(action,payload)=>globalThis.__taskParityAPI(action,payload)',
+  }
+  const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), plugins: [{ name: 'task-detail-parity', resolveId: id => Object.hasOwn(modules, id) ? id : undefined, load: id => modules[id] }], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
+  const originalWindow = globalThis.window
+  const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  let app
+  try {
+    const storage = new Map()
+    const dispatched = []
+    const calls = []
+    globalThis.__wsLaunched = []
+    globalThis.__msgSuccess = []
+    globalThis.__msgErrors = []
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) } })
+    globalThis.window = {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: evt => dispatched.push(evt),
+    }
+    globalThis.__taskParityAPI = async (action, payload) => {
+      calls.push({ action, payload })
+      if (action === 'rename_task') {
+        return { status: 200, data: { task: { tid: payload.task_id, title: payload.title } } }
+      }
+      return {
+        status: 200,
+        data: {
+          task: {
+            tid: 'task-parity',
+            title: 'Original Title',
+            status: 'COMPLETED',
+            current_turn_id: 'turn-2',
+            model: 'gpt-4.1',
+            config_snapshot: { agent_profile: { name: 'Analyst', max_cycles: 10, permission_mode: 'auto' } },
+          },
+          messages: [
+            { mid: 'u1', turn_id: 'turn-1', role: 'user', content: 'First prompt', created_at: '2026-12-20T01:00:00Z' },
+            { mid: 'a1', turn_id: 'turn-1', role: 'assistant', content: 'First reply', created_at: '2026-12-20T01:00:05Z' },
+            { mid: 'u2', turn_id: 'turn-2', role: 'user', content: 'Second prompt', created_at: '2026-12-20T01:01:00Z' },
+            { mid: 'a2', turn_id: 'turn-2', role: 'assistant', content: 'Second reply', created_at: '2026-12-20T01:01:08Z' },
+          ],
+          timeline: [],
+          state: { pendingInteraction: null },
+          todos: [],
+          sync_error: false,
+        },
+      }
+    }
+
+    const component = (await server.ssrLoadModule('/detail-parity-test.js')).default
+    const messages = JSON.parse(await readFile(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/task/:taskId', name: 'taskAgentDetail', component: { render: () => null } }, { path: '/tasks', name: 'taskAgentTasks', component: { render: () => null } }] })
+    await router.push('/task/task-parity'); await router.isReady()
+    app = renderer().createApp({ render: () => h(component) })
+    app.use(router); app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
+    app.component('AInput', { props: ['value'], emits: ['update:value'], setup: (props, { emit, attrs }) => () => h('AInput', { ...attrs, value: props.value, 'onUpdate:value': v => emit('update:value', v) }) })
+    for (const name of ['AButton', 'ASpace', 'ASpin', 'ASkeleton', 'AAlert', 'AEmpty', 'APopconfirm', 'AModal', 'ATextarea', 'ADropdown', 'AMenu', 'AMenuItem', 'AMenuDivider']) {
+      app.component(name, { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(name, attrs, [slots.default?.(), slots.overlay?.()]) })
+    }
+    const root = { children: [] }; app.mount(root); await flush(); await flush()
+
+    // 1. Multi-turn thread mounts TaskAgentTurnNavigation with 2 turns
+    const turnNav = findAll(root, n => n.type === 'TurnNavStub')[0]
+    assert.ok(turnNav)
+    assert.equal(turnNav.props.turns.length, 2)
+    assert.equal(turnNav.props.turns[0].prompt, 'First prompt')
+    assert.equal(turnNav.props.turns[0].assistantPreview, 'First reply')
+    assert.equal(turnNav.props.turns[1].turnId, 'turn-2')
+
+    // 2. More menu favorite toggles localStorage & dispatches event
+    const menu = findAll(root, n => n.type === 'AMenu')[0]
+    assert.ok(menu)
+    menu.props.onClick({ key: 'favorite' })
+    await flush()
+    assert.deepEqual(JSON.parse(storage.get('task-agent-favorite-tasks')), ['task-parity'])
+    assert.ok(dispatched.some(e => e.type === 'task-agent-favorites-changed'))
+
+    // 3. More menu rename opens modal, submits rename_task API, updates H1 title & dispatches event
+    menu.props.onClick({ key: 'rename' })
+    await flush()
+    const renameModal = findAll(root, n => n.type === 'AModal')[0]
+    assert.equal(renameModal.props.open, true)
+    const input = findAll(root, n => n.type === 'AInput')[0]
+    input.props['onUpdate:value']('Refined Title')
+    await flush()
+    await renameModal.props.onOk()
+    await flush()
+    const renameCall = calls.find(c => c.action === 'rename_task')
+    assert.deepEqual(renameCall?.payload, { task_id: 'task-parity', title: 'Refined Title' })
+    assert.equal(textOf(findAll(root, n => n.type === 'h1')[0]).trim(), 'Refined Title')
+    assert.ok(dispatched.some(e => e.type === 'task-agent-tasks-changed'))
+
+    // 4. More menu details & overview-detail-link open TaskDetailOverviewDrawer
+    const drawer = () => findAll(root, n => n.type === 'OverviewDrawerStub')[0]
+    assert.equal(drawer().props.open, false)
+    menu.props.onClick({ key: 'details' })
+    await flush()
+    assert.equal(drawer().props.open, true)
+
+    // 5. More menu insights opens workspace insight tab
+    menu.props.onClick({ key: 'insights' })
+    await flush()
+    assert.deepEqual(globalThis.__wsLaunched, ['insight'])
+  } finally {
+    app?.unmount(); await server.close(); globalThis.window = originalWindow
+    if (storageDescriptor) Object.defineProperty(globalThis, 'localStorage', storageDescriptor)
+    else delete globalThis.localStorage
+    delete globalThis.__taskParityAPI; delete globalThis.__wsLaunched
+    delete globalThis.__msgSuccess; delete globalThis.__msgErrors
+  }
+})
+
+test('TaskAgentTurnNavigation hides below 2 turns, renders ticks + hover preview, and emits select on click', async () => {
+  const modules = {
+    '/turn-nav-test.js': await componentSource('../src/views/Workspace/TaskAgent/components/TaskAgentTurnNavigation.vue', 'turn-nav'),
+  }
+  const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), plugins: [{ name: 'turn-nav-test', resolveId: id => Object.hasOwn(modules, id) ? id : undefined, load: id => modules[id] }], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
+  let app
+  try {
+    const component = (await server.ssrLoadModule('/turn-nav-test.js')).default
+    const messages = JSON.parse(await readFile(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
+    const selected = []
+    const turns = [
+      { turnId: 't1', index: 1, prompt: 'Inspect logs', assistantPreview: 'Found 2 errors', status: '' },
+      { turnId: 't2', index: 2, prompt: 'Apply fix', assistantPreview: 'Patched cleanly', status: '' },
+    ]
+    app = renderer().createApp({ render: () => h(component, { turns, activeTurnId: 't2', onSelect: id => selected.push(id) }) })
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
+    const root = { children: [] }
+    app.mount(root)
+    await flush()
+
+    const tickBtns = findAll(root, n => n.type === 'button' && String(n.props?.class || '').includes('turn-tick-btn'))
+    assert.equal(tickBtns.length, 2)
+    assert.ok(String(tickBtns[1].props.class).includes('is-active'))
+
+    const rows = findAll(root, n => String(n.props?.class || '').includes('turn-tick-row'))
+    rows[0].props.onMouseenter()
+    await flush()
+    assert.match(textOf(root), /#1/)
+    assert.match(textOf(root), /Inspect logs/)
+    assert.match(textOf(root), /Found 2 errors/)
+
+    tickBtns[0].props.onClick()
+    await flush()
+    assert.deepEqual(selected, ['t1'])
+  } finally {
+    app?.unmount(); await server.close()
+  }
+})
+
+test('TaskDetailOverviewDrawer renders task metadata, honest unmeasured dashes, measured telemetry, and emits primary actions', async () => {
+  const modules = {
+    '/overview-drawer-test.js': await componentSource('../src/views/Workspace/TaskAgent/components/TaskDetailOverviewDrawer.vue', 'overview-drawer'),
+    '@/icons': 'export const RadarThree={render:()=>null},Edit=RadarThree,Star=RadarThree,Robot=RadarThree,FolderOpen=RadarThree,Time=RadarThree;',
+    '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
+    '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
+  }
+  const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), plugins: [{ name: 'overview-drawer-test', resolveId: id => Object.hasOwn(modules, id) ? id : undefined, load: id => modules[id] }], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom' })
+  let app
+  try {
+    const component = (await server.ssrLoadModule('/overview-drawer-test.js')).default
+    const messages = JSON.parse(await readFile(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
+    const emitted = []
+    const task = {
+      tid: 'task-ov',
+      title: 'Telemetry Audit',
+      status: 'COMPLETED',
+      model: 'gpt-4.1',
+      model_provider: 'OpenAI',
+      reasoning_effort: 'high',
+      created_at: '2026-12-20T01:00:00Z',
+      updated_at: '2026-12-20T01:00:45Z',
+      config_snapshot: {
+        agent_profile: { name: 'Auditor', max_cycles: 12, permission_mode: 'auto' },
+        project: { name: 'CoreRepo', roots: ['E:/Projects/core'] },
+      },
+    }
+    const detail = {
+      task,
+      timeline: [],
+      token_usage: { input_tokens: 10000, output_tokens: 2500, reasoning_tokens: 800, cache_read_tokens: 5000, cache_input_tokens: 10000, reported_calls: 3 },
+    }
+    app = renderer().createApp({
+      render: () => h(component, {
+        open: true,
+        task,
+        detail,
+        runtimeSettings: { model: 'gpt-4.1', model_provider: 'OpenAI', reasoning_effort: 'high', permission_mode: 'auto' },
+        cycleCount: 4,
+        isFavorite: false,
+        onOpenInspector: () => emitted.push('inspector'),
+        onRename: () => emitted.push('rename'),
+        onToggleFavorite: () => emitted.push('favorite'),
+      }),
+    })
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': messages } }))
+    app.component('ADrawer', { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h('ADrawer', attrs, slots.default?.()) })
+    app.component('AButton', { inheritAttrs: false, setup: (_, { attrs, slots }) => () => h('AButton', attrs, [slots.icon?.(), slots.default?.()]) })
+    const root = { children: [] }
+    app.mount(root)
+    await flush()
+
+    const txt = textOf(root)
+    assert.match(txt, /Telemetry Audit/)
+    assert.match(txt, /Auditor/)
+    assert.match(txt, /gpt-4\.1/)
+    assert.match(txt, /CoreRepo/)
+    assert.match(txt, /E:\/Projects\/core/)
+    assert.match(txt, /4 \/ 12/)
+    assert.match(txt, /50\.0%/)
+    assert.match(txt, /45\.0s/)
+
+    const btns = findAll(root, n => n.type === 'AButton')
+    assert.equal(btns.length, 3)
+    btns[0].props.onClick()
+    btns[1].props.onClick()
+    btns[2].props.onClick()
+    assert.deepEqual(emitted, ['inspector', 'rename', 'favorite'])
+  } finally {
+    app?.unmount(); await server.close()
   }
 })

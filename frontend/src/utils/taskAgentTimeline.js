@@ -201,6 +201,80 @@ export const toolDisplaySummary = entry => {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').slice(0, 160) : ''
 }
 
+const COMMAND_TOOL_NAMES = new Set(['bash', 'check_background_command', 'stop_background_command', 'run_python_file'])
+const READ_TOOL_NAMES = new Set(['read_file', 'view_file', 'skill_preview_file', 'read_image', 'file_info'])
+const SEARCH_TOOL_NAMES = new Set(['grep', 'glob', 'web_search', 'find_files', 'search_files', 'file_content_search', 'semantic_search'])
+const EDIT_TOOL_NAMES = new Set(['write_file', 'edit_file', 'apply_patch', 'file_apply_patch', 'file_apply_diff', 'delete_file', 'append_content', 'todo_write'])
+
+export function classifyToolOperation(entry) {
+  const rawName = typeof entry === 'string'
+    ? entry
+    : (entry?.tool_name || entry?.toolName || '')
+  const name = String(rawName).trim().toLowerCase()
+  if (!name) return 'tool'
+  if (COMMAND_TOOL_NAMES.has(name)) return 'command'
+  if (READ_TOOL_NAMES.has(name) || name.startsWith('list_')) return 'read'
+  if (SEARCH_TOOL_NAMES.has(name) || name.startsWith('search_') || name.startsWith('knowledge_')) return 'search'
+  if (EDIT_TOOL_NAMES.has(name)) return 'edit'
+  return 'tool'
+}
+
+export function summarizeActivityGroup(items = []) {
+  const list = Array.isArray(items) ? items : []
+  const counts = { command: 0, read: 0, search: 0, edit: 0, tool: 0 }
+  let errorCount = 0
+  let runningCount = 0
+  let activeItem = null
+  let toolCount = 0
+  let reasoningCount = 0
+  let measuredDuration = 0
+  let hasMeasuredDuration = false
+  let minStartMs = null
+  let maxEndMs = null
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    if (item.kind === 'reasoning') {
+      reasoningCount++
+      continue
+    }
+    if (item.kind !== 'tool' && !item.tool_name) continue
+    toolCount++
+    const category = classifyToolOperation(item)
+    counts[category] = (counts[category] || 0) + 1
+    const failed = isToolEntryFailed(item)
+    const running = !failed && isToolEntryRunning(item)
+    if (failed) errorCount++
+    if (running) {
+      runningCount++
+      activeItem = item
+    }
+    const duration = validDuration(item.duration_ms)
+    if (duration !== null) {
+      measuredDuration += duration
+      hasMeasuredDuration = true
+    }
+    const startMs = parseStamp(item.started_at ?? item.created_at)
+    const endMs = parseStamp(item.completed_at ?? item.finished_at)
+    if (startMs !== null) minStartMs = minStartMs === null ? startMs : Math.min(minStartMs, startMs)
+    if (endMs !== null) maxEndMs = maxEndMs === null ? endMs : Math.max(maxEndMs, endMs)
+  }
+
+  const totalDurationMs = hasMeasuredDuration
+    ? measuredDuration
+    : (minStartMs !== null && maxEndMs !== null && maxEndMs >= minStartMs ? maxEndMs - minStartMs : null)
+
+  return {
+    counts,
+    errorCount,
+    runningCount,
+    activeItem,
+    totalDurationMs,
+    toolCount,
+    reasoningCount,
+  }
+}
+
 // A retained final response closes a segment. A later turn or terminal task
 // status also closes stale projections that predate the final marker.
 export function taskConversationRows(entries, options = {}) {
@@ -223,18 +297,6 @@ export function taskConversationRows(entries, options = {}) {
       && details.every(item => item.kind === 'reasoning' && !item.isStreaming)
     const standaloneHistoricalReasoning = details.filter(item => item.kind === 'reasoning' && !item.isStreaming)
     const hasActivity = details.some(item => item.kind === 'activity')
-    if (standaloneHistoricalReasoning.length && !hasActivity && !reasoningOnly) {
-      const historyEntries = steps.filter(item => item.kind === 'reasoning' && !item.isStreaming)
-      const historyDuration = Date.parse(endTime || historyEntries.at(-1)?.created_at) - Date.parse(historyEntries[0]?.created_at)
-      rows.push({ id: `history:${historyEntries[0].id}`, kind: 'history', entries: historyEntries,
-        attention: false, cycles: new Set(historyEntries.map(item => item.cycle).filter(Number.isFinite)).size,
-        duration: Number.isFinite(historyDuration) ? Math.max(0, Math.floor(historyDuration / 1000)) : 0 })
-      for (const detail of details) {
-        if (!standaloneHistoricalReasoning.includes(detail)) rows.push(detail)
-      }
-      steps = []
-      return
-    }
     if (details.length && (closed || reasoningOnly)) {
       const attention = steps.some(item => item.kind === 'error' || item.kind === 'run_cancelled'
         || item.status === 'error' || item.status === 'cancelled' || item.mcp_run?.status === 'FAILED' || item.mcp_run?.status === 'CANCELLED'
@@ -244,17 +306,53 @@ export function taskConversationRows(entries, options = {}) {
       rows.push({ id: `history:${steps[0].id}`, kind: 'history', entries: [...steps], attention,
         cycles: new Set(steps.map(item => item.cycle).filter(Number.isFinite)).size,
         duration: Number.isFinite(duration) ? Math.max(0, Math.floor(duration / 1000)) : 0 })
+    } else if (standaloneHistoricalReasoning.length && !hasActivity) {
+      const historyEntries = steps.filter(item => item.kind === 'reasoning' && !item.isStreaming)
+      const historyDuration = Date.parse(endTime || historyEntries.at(-1)?.created_at) - Date.parse(historyEntries[0]?.created_at)
+      rows.push({ id: `history:${historyEntries[0].id}`, kind: 'history', entries: historyEntries,
+        attention: false, cycles: new Set(historyEntries.map(item => item.cycle).filter(Number.isFinite)).size,
+        duration: Number.isFinite(historyDuration) ? Math.max(0, Math.floor(historyDuration / 1000)) : 0 })
+      for (const detail of details) {
+        if (!standaloneHistoricalReasoning.includes(detail)) rows.push(detail)
+      }
     } else {
+      let compactDetails = details
+      // Historical reasoning separated from tools by intermediate assistant text
+      // must still fold into the turn's activity group instead of leaking out.
+      if (standaloneHistoricalReasoning.length && hasActivity) {
+        const folded = []
+        let leadingReasoning = []
+        let lastActivity = null
+        for (const item of details) {
+          if (item.kind === 'reasoning' && !item.isStreaming) {
+            leadingReasoning.push(item)
+            continue
+          }
+          if (item.kind === 'activity') {
+            const nextActivity = leadingReasoning.length
+              ? { ...item, entries: [...leadingReasoning, ...item.entries] }
+              : { ...item, entries: [...item.entries] }
+            leadingReasoning = []
+            lastActivity = nextActivity
+            folded.push(nextActivity)
+            continue
+          }
+          folded.push(item)
+        }
+        if (leadingReasoning.length && lastActivity) {
+          lastActivity.entries = [...lastActivity.entries, ...leadingReasoning]
+        }
+        compactDetails = folded
+      }
       // The simplified task view presents the activity summary before the
       // live reasoning preview, matching the VectorVein task timeline.
-      const hasActivity = details.some(item => item.kind === 'activity')
-      const hasReasoning = details.some(item => item.kind === 'reasoning')
+      const hasReasoning = compactDetails.some(item => item.kind === 'reasoning')
       if (hasActivity && hasReasoning) {
-        details.sort((left, right) => (
+        compactDetails.sort((left, right) => (
           (left.kind === 'activity' ? 0 : 1) - (right.kind === 'activity' ? 0 : 1)
         ))
       }
-      rows.push(...details)
+      rows.push(...compactDetails)
     }
     steps = []
   }

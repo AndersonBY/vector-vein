@@ -506,3 +506,255 @@ test('TaskAgentContextUsage ignores stale responses across taskId switches and c
   })
   assert.equal(activeTimersRef.size, 0, 'Unmounting component must clear all poll timers')
 })
+
+// ---------------------------------------------------------------------------
+// Task Inspector overview.js & chartTooltip.js unit tests
+// ---------------------------------------------------------------------------
+
+test('allocateProviderInput distributes provider input with largest-remainder exact sum and handles missing/null inputs honestly', async () => {
+  const {
+    CONTEXT_CATEGORIES,
+    CONTEXT_COLORS,
+    allocateProviderInput,
+  } = await import('../src/views/Workspace/TaskAgent/inspector/overview.js')
+
+  assert.deepEqual(CONTEXT_CATEGORIES, ['system', 'tools', 'user', 'assistant', 'results', 'summary'])
+  assert.deepEqual(CONTEXT_COLORS, {
+    system: '#647587',
+    tools: '#469ab5',
+    user: '#d1a456',
+    assistant: '#8c80ac',
+    results: '#6aab9c',
+    summary: '#bd8693',
+    unclassified: '#9099a2',
+  })
+
+  // Largest-remainder tie breaking: 1:1:1 into 10 -> 4, 3, 3 (exact sum = 10, no mutation)
+  const equalComp = { system: 1, tools: 1, user: 1, estimated_total: 3 }
+  const snapshot = JSON.stringify(equalComp)
+  const equalAlloc = allocateProviderInput(equalComp, 10)
+  assert.equal(JSON.stringify(equalComp), snapshot)
+  assert.equal(equalAlloc.allocated, true)
+  assert.equal(equalAlloc.reported, true)
+  assert.equal(equalAlloc.total, 10)
+  assert.equal(equalAlloc.parts.system, 4)
+  assert.equal(equalAlloc.parts.tools, 3)
+  assert.equal(equalAlloc.parts.user, 3)
+  assert.equal(Object.values(equalAlloc.parts).reduce((s, n) => s + n, 0), 10)
+
+  // Exact sum invariant across 100 varied category mixes and totals
+  for (let sample = 1; sample <= 100; sample++) {
+    const comp = {
+      system: sample * 17,
+      tools: sample % 7,
+      user: sample % 11,
+      assistant: sample % 13,
+      results: sample * sample,
+      summary: 0,
+    }
+    const target = sample * 2377
+    const res = allocateProviderInput(comp, target)
+    const sum = Object.values(res.parts).reduce((s, n) => s + n, 0)
+    assert.equal(sum, target)
+    assert.ok(Object.values(res.parts).every(n => Number.isInteger(n) && n >= 0))
+    assert.equal(res.parts.summary, 0)
+  }
+
+  // Missing / invalid inputTokens -> raw composition estimates (allocated: false)
+  const rawComp = { system: 120, tools: 420, results: 520, estimated_total: 1100 }
+  const unallocated = allocateProviderInput(rawComp, null)
+  assert.equal(unallocated.allocated, false)
+  assert.equal(unallocated.reported, false)
+  assert.equal(unallocated.total, 1100)
+  assert.equal(unallocated.parts.system, 120)
+  assert.equal(unallocated.parts.tools, 420)
+  assert.equal(unallocated.parts.results, 520)
+  assert.equal(unallocated.parts.unclassified, 40)
+
+  // Invalid negative / NaN inputTokens treated as missing
+  const invalidInput = allocateProviderInput({ system: -5, tools: NaN, results: 50, estimated_total: 50 }, -10)
+  assert.equal(invalidInput.allocated, false)
+  assert.equal(invalidInput.total, 50)
+  assert.equal(invalidInput.parts.results, 50)
+
+  // Measured zero inputTokens -> reported: true, total: 0
+  const zeroMeasured = allocateProviderInput({ results: 100, estimated_total: 100 }, 0)
+  assert.equal(zeroMeasured.allocated, true)
+  assert.equal(zeroMeasured.reported, true)
+  assert.equal(zeroMeasured.total, 0)
+  assert.equal(zeroMeasured.parts.results, 0)
+
+  // Null composition with positive inputTokens -> placed cleanly in unclassified
+  const compNull = allocateProviderInput(null, 2450)
+  assert.equal(compNull.allocated, true)
+  assert.equal(compNull.total, 2450)
+  assert.equal(compNull.parts.unclassified, 2450)
+  assert.ok(compNull.categories.includes('unclassified'))
+  assert.equal(Object.values(compNull.parts).reduce((s, n) => s + n, 0), 2450)
+})
+
+test('computeRequestDeltas skips auxiliary calls, prefers provider input, and falls back to estimated_total cleanly', async () => {
+  const { computeRequestDeltas } = await import('../src/views/Workspace/TaskAgent/inspector/overview.js')
+
+  const requests = [
+    { key: 't1:m1:1', seq: 1, purpose: 'primary', usage: { input_tokens: 1800, cached_tokens: 600 }, composition: { system: 200, results: 1400, estimated_total: 1600 } },
+    { key: 't1:cmp:1', seq: 2, purpose: 'compaction', usage: { input_tokens: 9000 }, composition: { summary: 500, estimated_total: 500 } },
+    { key: 't1:m2:1', seq: 3, purpose: 'primary', usage: { input_tokens: 1100, cached_tokens: 200 }, composition: { system: 200, summary: 400, estimated_total: 600 } },
+    { key: 't1:m3:1', seq: 4, purpose: 'primary', usage: null, composition: { system: 200, results: 1500, estimated_total: 1700 } },
+    { key: 't1:m4:1', seq: 5, purpose: 'primary', usage: null, composition: { system: 200, results: 1900, estimated_total: 2100 } },
+    { key: 't1:mem:1', seq: 6, purpose: 'session_memory', usage: { input_tokens: 3000 } },
+  ]
+
+  const rows = computeRequestDeltas(requests)
+  assert.equal(rows.length, 4)
+  assert.deepEqual(rows.map(r => r.key), ['t1:m1:1', 't1:m2:1', 't1:m3:1', 't1:m4:1'])
+  assert.equal(rows[0].delta, null)
+  assert.equal(rows[1].delta, -700)
+  assert.equal(rows[1].providerDelta, -700)
+  assert.equal(rows[1].deltaSource, 'provider')
+  assert.equal(rows[2].inputTokens, null)
+  assert.equal(rows[2].providerDelta, null)
+  assert.equal(rows[2].delta, 600) // 1700 est - 1100 prev provider
+  assert.equal(rows[3].delta, 400) // 2100 est - 1700 prev est
+  assert.equal(rows[3].deltaSource, 'estimated')
+})
+
+test('buildCompactionComparisons and computeCategoryDiff pair before/after requests and compute exact savings', async () => {
+  const { buildCompactionComparisons, computeCategoryDiff } = await import('../src/views/Workspace/TaskAgent/inspector/overview.js')
+
+  const beforeReq = {
+    key: 't1:m1:1',
+    seq: 1,
+    purpose: 'primary',
+    usage: { input_tokens: 10000, cached_tokens: 4000 },
+    composition: { system: 1000, tools: 2000, user: 500, assistant: 1500, results: 5000, summary: 0, estimated_total: 10000 },
+  }
+  const afterReq = {
+    key: 't1:m2:1',
+    seq: 2,
+    purpose: 'primary',
+    usage: { input_tokens: 4000, cached_tokens: 1000 },
+    composition: { system: 1000, tools: 2000, user: 200, assistant: 200, results: 100, summary: 500, estimated_total: 4000 },
+  }
+
+  const diff = computeCategoryDiff(beforeReq, afterReq)
+  const resultsRow = diff.find(d => d.category === 'results')
+  const summaryRow = diff.find(d => d.category === 'summary')
+  assert.equal(resultsRow.before, 5000)
+  assert.equal(resultsRow.after, 100)
+  assert.equal(resultsRow.delta, -4900)
+  assert.equal(summaryRow.before, 0)
+  assert.equal(summaryRow.after, 500)
+  assert.equal(summaryRow.delta, 500)
+
+  const comparisons = buildCompactionComparisons(
+    [beforeReq, afterReq],
+    [
+      {
+        id: 'cmp_1',
+        turn_id: 't1',
+        cycle: 2,
+        status: 'completed',
+        before_request_key: 't1:m1:1',
+        after_request_key: 't1:m2:1',
+        replaced_message_count: 6,
+      },
+      {
+        id: 'cmp_incomplete',
+        turn_id: 't1',
+        cycle: 3,
+        status: 'completed',
+        before_request_key: 't1:m2:1',
+        after_request_key: null,
+        replaced_message_count: null,
+      },
+    ],
+  )
+
+  assert.equal(comparisons.length, 2)
+  assert.equal(comparisons[0].comparable, true)
+  assert.equal(comparisons[0].beforeTokens, 10000)
+  assert.equal(comparisons[0].afterTokens, 4000)
+  assert.equal(comparisons[0].savedTokens, 6000)
+  assert.equal(comparisons[0].deltaTokens, -6000)
+  assert.equal(comparisons[0].savedPercent, 60)
+  assert.equal(comparisons[0].categoryDiff.find(d => d.category === 'results').delta, -4900)
+
+  assert.equal(comparisons[1].comparable, false)
+  assert.equal(comparisons[1].savedTokens, null)
+  assert.equal(comparisons[1].savedPercent, null)
+})
+
+test('buildFallbackRequestsFromDetail synthesizes requests from detail.timeline without fabricating composition', async () => {
+  const { buildFallbackRequestsFromDetail } = await import('../src/views/Workspace/TaskAgent/inspector/overview.js')
+
+  const requests = buildFallbackRequestsFromDetail({
+    task: { model: 'gpt-4o' },
+    timeline: [
+      { id: 's1', kind: 'model_started', turn_id: 't1', call_id: 'c1', attempt: 1, cycle: 1, created_at: '2026-12-20T00:00:00Z' },
+      { id: 'e1', kind: 'model_success', turn_id: 't1', call_id: 'c1', attempt: 1, cycle: 1, usage: { input_tokens: 2400, output_tokens: 300, cache_read_tokens: 800 }, created_at: '2026-12-20T00:00:02Z' },
+      { id: 'e2', kind: 'model_failure', turn_id: 't1', call_id: 'c2', attempt: 1, cycle: 2, error_code: 'rate_limit', created_at: '2026-12-20T00:00:05Z' },
+    ],
+  })
+
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].outcome, 'completed')
+  assert.equal(requests[0].duration_ms, 2000)
+  assert.equal(requests[0].usage.input_tokens, 2400)
+  assert.equal(requests[0].usage.cached_tokens, 800)
+  assert.equal(requests[0].usage.uncached_input_tokens, 1600)
+  assert.equal(requests[0].composition, null)
+  assert.equal(requests[0].estimated, false)
+  assert.equal(requests[1].outcome, 'failed')
+  assert.equal(requests[1].error_code, 'rate_limit')
+  assert.equal(requests[1].usage, null)
+})
+
+test('chartTooltip HTML-escapes dynamic strings, highlights hovered category, renders table metrics, and clamps viewport position', async () => {
+  const { contextTooltip, escapeHtml, viewportTooltipPosition } = await import('../src/views/Workspace/TaskAgent/inspector/chartTooltip.js')
+
+  assert.equal(escapeHtml('<script>"a"&\'b\'</script>'), '&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/script&gt;')
+
+  const xssRow = {
+    seq: 1,
+    model: '<img src=x onerror=alert(1)>',
+    composition: { system: 100, tools: 200, user: 300, assistant: 0, results: 400, summary: 0, estimated_total: 1000 },
+    usage: { input_tokens: 2000, cached_tokens: 1500, uncached_input_tokens: 500 },
+  }
+  const html = contextTooltip(xssRow, 'results', key => key, 'en-US')
+  assert.ok(!html.includes('<img'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'))
+  assert.ok(html.includes('class="inspector-chart-tooltip"'))
+  assert.ok(html.includes('data-tooltip-part="results" class="hovered-part"'))
+  assert.ok(html.includes('allocated_tokens'))
+  assert.ok(html.includes('<td>800</td>'))
+  assert.ok(html.includes('40.0%'))
+  assert.ok(html.includes('provider_input</span><b>2,000</b>'))
+  assert.ok(html.includes('estimated_context</span><b>1,000</b>'))
+  assert.ok(html.includes('cached_input</span><b>1,500</b>'))
+  assert.ok(html.includes('uncached_input</span><b>500</b>'))
+  assert.ok(html.includes('allocation_note'))
+
+  // Missing usage renders honest estimate table and 'usage_not_recorded' without NaN
+  const estOnly = contextTooltip({ seq: 2, model: 'm', composition: { user: 0, estimated_total: 0 }, usage: null }, 'user', key => key, 'en-US')
+  assert.ok(!/NaN|Infinity/.test(estOnly))
+  assert.ok(estOnly.includes('0.0%'))
+  assert.ok(estOnly.includes('provider_input</span><b>usage_not_recorded</b>'))
+  assert.ok(estOnly.includes('estimate_note'))
+
+  // Viewport positioning guards SSR when window is undefined and clamps inside viewport when defined
+  assert.deepEqual(viewportTooltipPosition(null, [50, 60], { contentSize: [270, 200] }), [50, 60])
+  const prevWindow = globalThis.window
+  try {
+    globalThis.window = { innerWidth: 900, innerHeight: 700 }
+    const fakeEl = { getBoundingClientRect: () => ({ left: 700, top: 620 }) }
+    const [left, top] = viewportTooltipPosition(fakeEl, [80, 60], { contentSize: [280, 300] })
+    assert.ok(left + 700 >= 12)
+    assert.ok(left + 700 + 280 <= 900 - 12)
+    assert.ok(top + 620 >= 12)
+    assert.ok(top + 620 + 300 <= 700 - 12)
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
+})
