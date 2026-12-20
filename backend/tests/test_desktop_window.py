@@ -41,23 +41,37 @@ def setup_window(monkeypatch):
     settings = MemoryConfig()
     monkeypatch.setattr(desktop, "config", settings)
     monkeypatch.setattr(desktop, "_controller", None)
-    window = SimpleNamespace(hide=Mock(), show=Mock(), restore=Mock(), destroy=Mock(),
-                             native=SimpleNamespace(WindowState="Maximized"))
+    window = SimpleNamespace(
+        hide=Mock(),
+        show=Mock(),
+        restore=Mock(),
+        destroy=Mock(),
+        evaluate_js=Mock(return_value=True),
+        native=SimpleNamespace(WindowState="Maximized"),
+    )
     return window, settings
 
 
-def controller(window, action="cancel", remember=False, **kwargs):
-    prompt = Mock(return_value=(action, remember))
-    result = desktop.DesktopWindowController(window, prompt=prompt, tray_factory=kwargs.get("tray_factory", FakeTray))
+def controller(window, *, handled=True, tray_factory=FakeTray, async_dispatch=False):
+    request_prompt = Mock(return_value=handled)
+    result = desktop.DesktopWindowController(
+        window,
+        request_prompt=request_prompt,
+        tray_factory=tray_factory,
+        async_dispatch=async_dispatch,
+    )
     result.start()
-    return result, prompt
+    return result, request_prompt
 
 
 def test_default_prompt_cancel_never_hides_exits_or_remembers(setup_window):
     window, settings = setup_window
-    app, prompt = controller(window, remember=True)
+    app, request_prompt = controller(window)
     assert app.on_closing() is False
-    prompt.assert_called_once_with(window, True)
+    request_prompt.assert_called_once_with(window, True)
+    assert app.prompting is True
+    assert app.resolve_close_prompt("cancel", True)["action"] == "cancel"
+    assert app.prompting is False
     assert settings.values == {}
     window.hide.assert_not_called()
     window.destroy.assert_not_called()
@@ -66,11 +80,13 @@ def test_default_prompt_cancel_never_hides_exits_or_remembers(setup_window):
 
 def test_tray_choice_keeps_application_alive_and_restores_maximized_window(setup_window):
     window, settings = setup_window
-    app, _ = controller(window, "tray")
+    app, request_prompt = controller(window)
     assert app.on_closing() is False
+    request_prompt.assert_called_once_with(window, True)
+    assert app.resolve_close_prompt("tray", False)["action"] == "tray"
     window.hide.assert_called_once()
     window.destroy.assert_not_called()
-    assert app.in_tray and not app.exiting
+    assert app.in_tray and not app.exiting and not app.prompting
     assert desktop.window_settings() == {"close_action": "ask", "tray_available": True}
     app.tray.restore()
     window.show.assert_called_once()
@@ -85,26 +101,31 @@ def test_tray_choice_keeps_application_alive_and_restores_maximized_window(setup
 @pytest.mark.parametrize("action,allowed", [("tray", False), ("exit", True)])
 def test_remembered_choice_applies_on_later_closes_and_settings_can_reset_it(setup_window, action, allowed):
     window, settings = setup_window
-    app, _ = controller(window, action, True)
-    assert app.on_closing() is allowed
+    app, request_prompt = controller(window)
+    assert app.on_closing() is False
+    request_prompt.assert_called_once_with(window, True)
+    assert app.resolve_close_prompt(action, True)["action"] == action
     assert settings.get("window.close_action") == action
-    restarted, prompt = controller(window)
+    if action == "exit":
+        window.destroy.assert_called_once()
+        assert app.on_closing() is True
+    restarted, restarted_prompt = controller(window)
     assert restarted.on_closing() is allowed
-    prompt.assert_not_called()
+    restarted_prompt.assert_not_called()
     desktop.save_close_action("ask")
-    fresh, prompt = controller(window)
+    fresh, fresh_prompt = controller(window)
     assert fresh.on_closing() is False
-    prompt.assert_called_once()
+    fresh_prompt.assert_called_once_with(window, True)
 
 
 def test_explicit_tray_exit_bypasses_remembered_tray_without_changing_preference(setup_window):
     window, settings = setup_window
     settings.save("window.close_action", "tray")
-    app, prompt = controller(window)
+    app, request_prompt = controller(window)
     app.tray.exit_app()
     window.destroy.assert_called_once()
     assert app.on_closing() is True
-    prompt.assert_not_called()
+    request_prompt.assert_not_called()
     assert settings.get("window.close_action") == "tray"
     tray = app.tray
     app.stop()
@@ -112,7 +133,7 @@ def test_explicit_tray_exit_bypasses_remembered_tray_without_changing_preference
     assert desktop.get_controller() is None
 
 
-def test_unavailable_tray_and_native_failures_never_leave_an_inaccessible_application(setup_window):
+def test_unavailable_tray_and_unmounted_web_prompt_never_trap_window(setup_window):
     window, settings = setup_window
     settings.save("window.close_action", "tray")
 
@@ -120,43 +141,77 @@ def test_unavailable_tray_and_native_failures_never_leave_an_inaccessible_applic
         def start(self):
             raise RuntimeError("Synthetic tray failure")
 
-    app, prompt = controller(window, "cancel", tray_factory=BrokenTray)
+    app, request_prompt = controller(window, tray_factory=BrokenTray)
     assert not app.tray_available
     assert app.on_closing() is False
-    prompt.assert_called_once_with(window, False)
+    request_prompt.assert_called_once_with(window, False)
     window.hide.assert_not_called()
     window.destroy.assert_not_called()
     with pytest.raises(RuntimeError):
         app.minimize_to_tray()
-    app.prompt = Mock(side_effect=RuntimeError("Synthetic dialog failure"))
+    with pytest.raises(RuntimeError):
+        app.resolve_close_prompt("tray", True)
+    assert app.prompting is True
+    assert settings.get("window.close_action") == "tray"
+    app.resolve_close_prompt("cancel", False)
+    assert app.prompting is False
+
+    # If the web frontend is not ready or evaluate_js fails, closing falls back to exiting cleanly.
+    app.request_prompt = Mock(side_effect=RuntimeError("Synthetic webview error"))
     assert app.on_closing() is False
-    assert not app.prompting
-    app.prompt = Mock(return_value=("exit", False))
-    assert app.on_closing() is True
+    assert app.prompting is False
+    assert app.exiting is True
+    window.destroy.assert_called_once()
 
 
-def test_reentrant_close_and_failed_hide_are_cancelled_safely(setup_window):
+def test_unhandled_web_prompt_exits_cleanly(setup_window):
     window, _ = setup_window
-    app, _ = controller(window, "tray", True)
+    app, request_prompt = controller(window, handled=False)
+    assert app.on_closing() is False
+    request_prompt.assert_called_once_with(window, True)
+    assert app.exiting is True
+    assert app.prompting is False
+    window.destroy.assert_called_once()
+
+
+def test_reentrant_close_and_failed_hide_are_handled_safely(setup_window):
+    window, _ = setup_window
+    app, request_prompt = controller(window)
+    assert app.on_closing() is False
+    assert app.on_closing() is False
+    assert request_prompt.call_count == 1
     window.hide.side_effect = RuntimeError("Synthetic hide failure")
-    assert app.on_closing() is False
-    assert not app.in_tray and not app.exiting
+    with pytest.raises(RuntimeError):
+        app.resolve_close_prompt("tray", True)
+    assert not app.in_tray and not app.exiting and app.prompting
     assert desktop.window_settings()["close_action"] == "ask"
-    app.prompt = Mock(side_effect=lambda *_: ("cancel" if app.on_closing() is False else "exit", False))
-    assert app.on_closing() is False
-    assert app.prompt.call_count == 1
+    app.resolve_close_prompt("cancel", False)
+    assert not app.prompting
+
+
+def test_request_web_close_prompt_serializes_tray_flag(setup_window):
+    window, _ = setup_window
+    assert desktop.request_web_close_prompt(window, True) is True
+    script = window.evaluate_js.call_args[0][0]
+    assert "window.__vectorveinRequestClose" in script
+    assert '{"tray_available": true}' in script
 
 
 @pytest.mark.parametrize("invalid", [None, [], {}, True, 1, "quit", ""])
-def test_invalid_close_policy_is_rejected_and_corrupt_configuration_defaults_to_ask(setup_window, invalid):
-    _, settings = setup_window
+def test_invalid_close_policy_and_prompt_decisions_are_rejected(setup_window, invalid):
+    window, settings = setup_window
     with pytest.raises(ValueError):
         desktop.save_close_action(invalid)
     settings.save("window.close_action", invalid)
     assert desktop.window_settings()["close_action"] == "ask"
+    app, _ = controller(window)
+    with pytest.raises(ValueError):
+        app.resolve_close_prompt(invalid, False)
+    with pytest.raises(ValueError):
+        app.resolve_close_prompt("cancel", "yes")
 
 
-def test_window_settings_api_saves_without_loading_models_or_requiring_a_visible_window(setup_window):
+def test_window_settings_api_saves_and_resolves_close_prompt(setup_window):
     from api.user_api import SettingAPI
     window, settings = setup_window
     api = SettingAPI()
@@ -165,9 +220,27 @@ def test_window_settings_api_saves_without_loading_models_or_requiring_a_visible
     assert settings.get("window.close_action") == "tray"
     assert api.update_window_setting({"close_action": "bad"})["status"] == 400
     assert api.minimize_to_tray({})["status"] == 503
+    assert api.resolve_close_prompt({"action": "cancel"})["status"] == 503
+
     app, _ = controller(window)
     assert api.minimize_to_tray({})["status"] == 200
     window.hide.assert_called_once()
+    assert api.resolve_close_prompt({"action": "bad"})["status"] == 400
+    assert api.resolve_close_prompt({"action": "cancel", "remember": "nope"})["status"] == 400
+
+    desktop.save_close_action("ask")
+    app.on_closing()
+    res = api.resolve_close_prompt({"action": "tray", "remember": True})
+    assert res["status"] == 200
+    assert res["data"]["action"] == "tray"
+    assert res["data"]["close_action"] == "tray"
+    assert settings.get("window.close_action") == "tray"
+
+    window.hide.side_effect = RuntimeError("Hide failed")
+    failed = api.resolve_close_prompt({"action": "tray", "remember": False})
+    assert failed["status"] == 503
+    assert "tray_available" in failed["data"]
+
     app.tray.stop = Mock(side_effect=RuntimeError("Synthetic cleanup failure"))
     app.stop()
     assert desktop.get_controller() is None
@@ -175,7 +248,7 @@ def test_window_settings_api_saves_without_loading_models_or_requiring_a_visible
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native controls")
 @pytest.mark.parametrize("bundled_icon", [True, False], ids=["bundled-icon", "native-icon-fallback"])
-def test_windows_close_dialog_controls_construct_without_displaying_ui(tmp_path, bundled_icon):
+def test_windows_tray_controls_construct_without_displaying_ui(tmp_path, bundled_icon):
     script = r'''
 import shutil
 import sys
@@ -186,7 +259,7 @@ clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 from System import Object
 from System.Drawing import SystemIcons
-from System.Windows.Forms import Button, DialogResult, Form, NotifyIcon
+from System.Windows.Forms import Form, NotifyIcon
 import bootstrap
 bootstrap.APP_ROOT = Path.cwd() / "isolated-app"
 image_path = bootstrap.APP_ROOT / "web" / "favicon.ico"
@@ -197,29 +270,15 @@ if bundled_icon:
     image_path.parent.mkdir(parents=True)
     shutil.copyfile(source_icon, image_path)
 assert image_path.is_file() == bundled_icon, f"Incorrect isolated icon fixture: {image_path}"
-from utilities.desktop_window import build_close_dialog, WindowsTray
-from types import SimpleNamespace
-for available in (True, False):
-    dialog, remember = build_close_dialog(available)
-    try:
-        assert not dialog.Visible and not dialog.ShowInTaskbar, "Close dialog must remain hidden"
-        assert not remember.Checked, "Remember choice must default to unchecked"
-        buttons = [control for control in dialog.Controls if isinstance(control, Button)]
-        assert len(buttons) == 3, f"Expected three close buttons, got {len(buttons)}"
-        assert dialog.CancelButton.DialogResult == DialogResult.Cancel, "Cancel button result is incorrect"
-        tray = next(button for button in buttons if button.DialogResult == DialogResult.No)
-        assert tray.Enabled == available, f"Tray button enabled state differs from availability={available}"
-        assert dialog.AcceptButton.DialogResult == (DialogResult.No if available else DialogResult.Yes), \
-            f"Incorrect default button for tray availability={available}"
-    finally:
-        dialog.Dispose()
+from utilities import desktop_window
+assert not hasattr(desktop_window, "build_close_dialog"), "Native WinForms close dialog must be removed"
 icon = NotifyIcon()
 assert not icon.Visible, "New notification icon must remain hidden"
 icon.Dispose()
 native = Form()
 native_icon = SystemIcons.Application.Clone()
 native.Icon = native_icon
-tray = WindowsTray(SimpleNamespace(native=native), lambda: None, lambda: None)
+tray = desktop_window.WindowsTray(SimpleNamespace(native=native), lambda: None, lambda: None)
 try:
     tray._create_icon()
     assert not native.Visible and not tray.icon.Visible, "Native form and tray icon must remain hidden"
@@ -244,9 +303,17 @@ cache.close()
 '''
     env = {key: value for key, value in os.environ.items()
            if key not in {"VECTORVEIN_LLM_SETTINGS_FILE", "VECTORVEIN_OUTPUT_DIR"}}
-    result = subprocess.run([sys.executable, "-X", "utf8", "-c", script, str(Path(__file__).resolve().parents[1]), str(bundled_icon)],
-                            cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    script_with_import = "from types import SimpleNamespace\n" + script
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", script_with_import, str(Path(__file__).resolve().parents[1]), str(bundled_icon)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
     assert result.returncode == 0, (
-        f"Headless Windows controls check failed (bundled_icon={bundled_icon}, exit={result.returncode})\n"
+        f"Headless Windows tray check failed (bundled_icon={bundled_icon}, exit={result.returncode})\n"
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )

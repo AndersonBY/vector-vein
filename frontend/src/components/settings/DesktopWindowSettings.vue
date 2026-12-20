@@ -49,8 +49,17 @@ const minimize = async () => {
   finally { if (alive) minimizing.value = false }
 }
 const refreshOnFocus = () => { if (!loading.value) load() }
-onMounted(() => { load(); window.addEventListener?.('focus', refreshOnFocus) })
-onBeforeUnmount(() => { alive = false; generation++; window.removeEventListener?.('focus', refreshOnFocus) })
+onMounted(() => {
+  load()
+  window.addEventListener?.('focus', refreshOnFocus)
+  window.addEventListener?.('vectorvein:window-setting-changed', refreshOnFocus)
+})
+onBeforeUnmount(() => {
+  alive = false
+  generation++
+  window.removeEventListener?.('focus', refreshOnFocus)
+  window.removeEventListener?.('vectorvein:window-setting-changed', refreshOnFocus)
+})
 </script>
 
 <template>
@@ -76,7 +85,7 @@ onBeforeUnmount(() => { alive = false; generation++; window.removeEventListener?
 
 <style scoped>
 .desktop-window-settings { max-width: 720px; }
-.close-action-options { display: flex; flex-direction: column; gap: 16px; padding: 4px 0; }
-.desktop-window-settings p { color: var(--site-secondary-text-color); line-height: 1.7; }
+.close-action-options { display: flex; flex-direction: column; gap: 14px; padding: 4px 0; }
+.desktop-window-settings p { color: var(--vv-text-secondary); line-height: 1.65; }
 .desktop-window-settings :deep(.ant-alert) { margin-bottom: 16px; }
 </style>

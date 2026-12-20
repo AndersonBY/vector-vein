@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
@@ -10,6 +11,7 @@ from utilities.config import config
 
 logger = logging.getLogger(__name__)
 CLOSE_ACTIONS = frozenset({"ask", "tray", "exit"})
+PROMPT_DECISIONS = frozenset({"cancel", "tray", "exit"})
 _controller = None
 
 
@@ -35,89 +37,20 @@ def save_close_action(action):
 def _labels():
     if config.get("language", "zh-CN") == "en-US":
         return {
-            "title": "Close VectorVein",
-            "message": "Minimize to the system tray to keep tasks and schedules running.\nExiting stops background execution.",
-            "remember": "Do not ask again (change this in Settings → Window & tray)",
-            "tray": "Minimize to tray",
-            "exit": "Exit",
-            "cancel": "Cancel",
             "open": "Open VectorVein",
-            "unavailable": "The system tray is unavailable. You can exit or cancel.",
+            "exit": "Exit",
         }
     return {
-        "title": "关闭 VectorVein",
-        "message": "缩小到托盘后，任务与定时调度会继续运行。\n直接退出将停止后台运行。",
-        "remember": "不再询问（可在“设置 → 窗口与托盘”中修改）",
-        "tray": "缩小到托盘",
-        "exit": "直接退出",
-        "cancel": "取消",
         "open": "打开 VectorVein",
-        "unavailable": "系统托盘暂不可用，可以直接退出或取消。",
+        "exit": "退出",
     }
 
 
-def build_close_dialog(tray_available):
-    """Construct without showing, so native controls can also be checked headlessly."""
-    from System.Drawing import Size, SizeF, Point
-    from System.Windows.Forms import (
-        AutoScaleMode, Button, CheckBox, DialogResult, Form, FormBorderStyle,
-        FormStartPosition, Label,
-    )
-
-    labels = _labels()
-    dialog = Form()
-    dialog.Text = labels["title"]
-    dialog.ClientSize = Size(540, 206)
-    dialog.AutoScaleDimensions = SizeF(96, 96)
-    dialog.AutoScaleMode = AutoScaleMode.Dpi
-    dialog.FormBorderStyle = FormBorderStyle.FixedDialog
-    dialog.StartPosition = FormStartPosition.CenterParent
-    dialog.ShowInTaskbar = False
-    dialog.ShowIcon = False
-    dialog.MinimizeBox = False
-    dialog.MaximizeBox = False
-    text = Label()
-    text.Text = labels["message"] if tray_available else labels["unavailable"]
-    text.Location = Point(24, 22)
-    text.Size = Size(492, 60)
-    remember = CheckBox()
-    remember.Text = labels["remember"]
-    remember.Location = Point(24, 94)
-    remember.Size = Size(492, 30)
-    dialog.Controls.Add(text)
-    dialog.Controls.Add(remember)
-    for index, (key, result) in enumerate((
-        ("cancel", DialogResult.Cancel), ("exit", DialogResult.Yes), ("tray", DialogResult.No),
-    )):
-        button = Button()
-        button.Text = labels[key]
-        button.DialogResult = result
-        button.Location = Point(24 + index * 166, 150)
-        button.Size = Size(160, 34)
-        button.Enabled = key != "tray" or tray_available
-        dialog.Controls.Add(button)
-        if key == "cancel":
-            dialog.CancelButton = button
-        if key == ("tray" if tray_available else "exit"):
-            dialog.AcceptButton = button
-    return dialog, remember
-
-
-def show_close_dialog(window, tray_available):
-    if sys.platform != "win32":
-        # Keep the window reachable on platforms without an installed tray adapter.
-        labels = _labels()
-        result = window.create_confirmation_dialog(labels["title"], labels["message"])
-        return ("exit" if result else "cancel"), False
-    from System.Windows.Forms import DialogResult
-
-    dialog, remember = build_close_dialog(tray_available)
-    try:
-        result = dialog.ShowDialog(window.native)
-        action = "exit" if result == DialogResult.Yes else "tray" if result == DialogResult.No else "cancel"
-        return action, bool(remember.Checked)
-    finally:
-        dialog.Dispose()
+def request_web_close_prompt(window, tray_available):
+    payload = json.dumps({"tray_available": bool(tray_available)})
+    return bool(window.evaluate_js(
+        f"Boolean(window.__vectorveinRequestClose && window.__vectorveinRequestClose({payload}))"
+    ))
 
 
 class WindowsTray:
@@ -174,13 +107,15 @@ class WindowsTray:
 
 
 class DesktopWindowController:
-    def __init__(self, window, *, prompt=show_close_dialog, tray_factory=None):
+    def __init__(self, window, *, request_prompt=request_web_close_prompt, tray_factory=None, async_dispatch=True):
         self.window = window
-        self.prompt = prompt
+        self.request_prompt = request_prompt
         self.tray = None
         self.exiting = False
         self.prompting = False
         self.in_tray = False
+        self._lock = threading.Lock()
+        self._async_dispatch = async_dispatch
         self._tray_factory = tray_factory or (WindowsTray if sys.platform == "win32" else None)
 
     @property
@@ -198,62 +133,117 @@ class DesktopWindowController:
                 logger.warning("System tray initialization failed", exc_info=False)
                 self.stop()
 
-    def minimize_to_tray(self):
+    def _minimize_to_tray_locked(self):
         if not self.tray_available or self.exiting:
             raise RuntimeError("System tray unavailable")
         self.window.hide()
         self.in_tray = True
 
+    def minimize_to_tray(self):
+        with self._lock:
+            self._minimize_to_tray_locked()
+
     def restore(self):
-        if self.exiting:
-            return
-        self.window.show()
-        if str(getattr(self.window.native, "WindowState", "")) == "Minimized":
-            self.window.restore()
-        self.in_tray = False
+        with self._lock:
+            if self.exiting:
+                return
+            self.window.show()
+            if str(getattr(self.window.native, "WindowState", "")) == "Minimized":
+                self.window.restore()
+            self.in_tray = False
 
     def exit_app(self):
-        self.exiting = True
+        with self._lock:
+            self.exiting = True
+            self.prompting = False
         self.window.destroy()
 
-    def on_closing(self):
-        if self.exiting:
-            return True
-        if self.prompting:
-            return False
-        action = window_settings()["close_action"]
-        if action == "exit":
-            self.exiting = True
-            return True
-        if action == "tray" and self.tray_available:
-            try:
-                self.minimize_to_tray()
-                return False
-            except Exception:
-                logger.warning("Could not minimize to system tray", exc_info=False)
-        self.prompting = True
+    def _open_close_prompt(self, tray_available):
         try:
-            action, remember = self.prompt(self.window, self.tray_available)
+            handled = bool(self.request_prompt(self.window, tray_available))
+        except Exception:
+            logger.warning("In-app close prompt failed; exiting window", exc_info=False)
+            handled = False
+        if handled:
+            return
+        should_destroy = False
+        with self._lock:
+            self.prompting = False
+            if not self.exiting:
+                self.exiting = True
+                should_destroy = True
+        if should_destroy:
+            self.window.destroy()
+
+    def on_closing(self):
+        with self._lock:
             if self.exiting:
                 return True
-            if action == "cancel":
+            if self.prompting:
                 return False
-            if action == "tray":
-                self.minimize_to_tray()
-            elif action != "exit":
-                return False
-            if remember:
-                save_close_action(action)
+            action = window_settings()["close_action"]
             if action == "exit":
                 self.exiting = True
                 return True
-        except Exception:
-            logger.warning("Window close action failed; keeping the window open", exc_info=False)
-            if self.in_tray:
-                self.restore()
-        finally:
-            self.prompting = False
+            if action == "tray" and self.tray_available:
+                try:
+                    self._minimize_to_tray_locked()
+                    return False
+                except Exception:
+                    logger.warning("Could not minimize to system tray", exc_info=False)
+            self.prompting = True
+            tray_available = self.tray_available
+        # Dispatch outside the WinForms closing callback because evaluate_js blocks waiting on the UI thread.
+        if self._async_dispatch:
+            threading.Thread(
+                target=self._open_close_prompt,
+                args=(tray_available,),
+                daemon=True,
+                name="close-prompt",
+            ).start()
+        else:
+            self._open_close_prompt(tray_available)
         return False
+
+    def resolve_close_prompt(self, action, remember=False):
+        if not isinstance(action, str) or action not in PROMPT_DECISIONS:
+            raise ValueError("Invalid close prompt decision")
+        if not isinstance(remember, bool):
+            raise ValueError("Invalid remember flag")
+        should_destroy = False
+        with self._lock:
+            if self.exiting:
+                self.prompting = False
+                return {"action": "exit", **window_settings()}
+            if action == "cancel":
+                self.prompting = False
+                return {"action": "cancel", **window_settings()}
+            if action == "tray":
+                try:
+                    self._minimize_to_tray_locked()
+                    if remember:
+                        save_close_action("tray")
+                except Exception:
+                    if self.in_tray:
+                        self.window.show()
+                        self.in_tray = False
+                    raise
+                self.prompting = False
+                return {"action": "tray", **window_settings()}
+            if remember:
+                save_close_action("exit")
+            self.prompting = False
+            self.exiting = True
+            should_destroy = True
+        if should_destroy:
+            if self._async_dispatch:
+                # Let the JS bridge return before WebView2 tears down.
+                timer = threading.Timer(0.02, self.window.destroy)
+                timer.daemon = True
+                timer.start()
+            else:
+                self.window.destroy()
+        return {"action": "exit", **window_settings()}
 
     def stop(self):
         global _controller

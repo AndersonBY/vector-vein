@@ -304,6 +304,20 @@ class SettingAPI:
             return JResponse(status=503, msg="System tray unavailable")
         return JResponse()
 
+    def resolve_close_prompt(self, payload):
+        from utilities.desktop_window import get_controller, window_settings
+        controller = get_controller()
+        if controller is None:
+            return JResponse(status=503, msg="Window controller unavailable", data=window_settings())
+        data = payload if isinstance(payload, dict) else {}
+        try:
+            result = controller.resolve_close_prompt(data.get("action"), data.get("remember", False))
+        except ValueError as exc:
+            return JResponse(status=400, msg=str(exc))
+        except Exception:
+            return JResponse(status=503, msg="System tray unavailable", data=window_settings())
+        return JResponse(data=result)
+
     def update_window_setting(self, payload):
         if "close_action" in payload:
             from utilities.desktop_window import save_close_action, window_settings
