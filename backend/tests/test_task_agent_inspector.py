@@ -250,3 +250,19 @@ def test_task_inspector_s1_ledger_extracts_categories_compaction_and_detail(tmp_
     assert payload["compactions"][0]["replaced_message_count"] == 3
     assert payload["selected_request_detail"]["key"] == "turn_1:model/1:1"
     assert len(payload["selected_request_detail"]["messages"]) == 4
+
+
+def test_task_inspector_token_counting_fails_fast_without_heuristic_fallback(monkeypatch):
+    import task_agent.inspector as inspector_mod
+
+    monkeypatch.setattr(inspector_mod, "count_tokens", lambda _text, model="": (_ for _ in ()).throw(RuntimeError("tokenizer broken")))
+    with pytest.raises(RuntimeError, match="tokenizer broken"):
+        inspector_mod._estimate_text_tokens("hello world", model="gpt-4o")
+
+    monkeypatch.setattr(inspector_mod, "count_tokens", lambda _text, model="": -1)
+    with pytest.raises(ValueError, match="Invalid token count"):
+        inspector_mod._estimate_text_tokens("hello world", model="gpt-4o")
+
+    monkeypatch.setattr(inspector_mod, "resolve_model_token_limits", lambda _model: (_ for _ in ()).throw(RuntimeError("catalog broken")))
+    with pytest.raises(RuntimeError, match="catalog broken"):
+        inspector_mod._resolve_model_window("gpt-4o", {})

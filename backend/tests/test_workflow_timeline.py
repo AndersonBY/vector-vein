@@ -152,3 +152,18 @@ def test_skip_and_reset_clear_only_transient_fields():
     skipped(data, "node")
     assert data["node_timeline"]["node"]["status"] == "SKIPPED"
     assert data["node_timeline"]["node"]["started_at"] is None
+
+
+def test_cache_failure_logs_structured_warning(monkeypatch, caplog):
+    import logging
+
+    data = workflow_data("node")
+    monkeypatch.setattr(timeline, "cache", None)
+    with caplog.at_level(logging.WARNING, logger=timeline.__name__):
+        timeline.initialize_timeline(data)
+        timeline.update_timeline(data, "node", "RUNNING")
+        timeline.read_timeline(data)
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("Failed to initialize workflow timeline cache" in msg for msg in messages)
+    assert any("Failed to persist workflow timeline transaction" in msg for msg in messages)
+    assert any("Failed to read workflow timeline cache" in msg for msg in messages)

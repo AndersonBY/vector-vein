@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import math
 import re
@@ -17,6 +18,9 @@ from .storage import KnowledgeError, acquire_owner, connect, identifier, name_va
 from .vectors import EmbeddedVectors, checked_vectors
 from .query import validate_query
 
+
+logger = logging.getLogger(__name__)
+_STORAGE_OP_ERRORS = (KnowledgeError, OSError, sqlite3.Error, RuntimeError, ValueError)
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_TEXT = 4_000_000
@@ -543,8 +547,13 @@ class KnowledgeService:
             if item["original"]:
                 try:
                     self._original(item).unlink(missing_ok=True)
-                except (KnowledgeError, OSError):
-                    pass
+                except (KnowledgeError, OSError) as exc:
+                    logger.warning(
+                        "Failed to remove managed original file for kb_id=%s item_id=%s (%s)",
+                        item.get("kb_id"),
+                        item.get("id"),
+                        type(exc).__name__,
+                    )
 
     def delete_item(self, kb_id, id, expected_updated_at):
         with self._write():
@@ -559,8 +568,13 @@ class KnowledgeService:
                 if record["kind"] == "file":
                     try:
                         self.vectors.delete_document(kb_id, record["id"])
-                    except Exception:
-                        pass
+                    except _STORAGE_OP_ERRORS as exc:
+                        logger.warning(
+                            "Deferred vector cleanup for deleted document kb_id=%s document_id=%s (%s)",
+                            kb_id,
+                            record["id"],
+                            type(exc).__name__,
+                        )
         return {"success": True}
 
     def delete(self, id, expected_updated_at):
@@ -573,8 +587,12 @@ class KnowledgeService:
         with self._lock:
             try:
                 self.vectors.delete_base(id)
-            except Exception:
-                pass
+            except _STORAGE_OP_ERRORS as exc:
+                logger.warning(
+                    "Deferred vector collection cleanup for deleted kb_id=%s (%s)",
+                    id,
+                    type(exc).__name__,
+                )
         return {"success": True}
 
     def preview(self, kb_id, id):
@@ -839,9 +857,9 @@ class KnowledgeService:
                 try:
                     if self.run_pending(max_jobs=1):
                         continue
-                except Exception:
+                except _STORAGE_OP_ERRORS as exc:
                     # Storage failures are retried without logging document/provider contents.
-                    pass
+                    logger.warning("Knowledge worker iteration failed (%s)", type(exc).__name__)
                 self._wake.wait(0.5)
                 self._wake.clear()
         finally:

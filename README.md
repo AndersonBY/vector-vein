@@ -90,7 +90,7 @@ Every workflow can be run from its clean daily-use screen, triggered via the loc
 
 ### Build from Source
 
-Requires **Python `>=3.12, <3.13`** (with [PDM](https://pdm.fming.dev/latest/#installation)), **Node.js 22**, and **pnpm 10**.
+Requires **Python `>=3.14, <3.15`** (with [PDM](https://pdm.fming.dev/latest/#installation)), **Node.js 22**, and **pnpm 11**.
 
 ```bash
 cd frontend && pnpm install

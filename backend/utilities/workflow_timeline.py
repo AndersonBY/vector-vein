@@ -1,4 +1,6 @@
 """Small per-run node progress snapshots; cache failures never affect execution."""
+import logging
+import sqlite3
 import time
 from copy import deepcopy
 
@@ -6,6 +8,8 @@ from utilities.config import cache
 
 
 TTL = 24 * 60 * 60
+logger = logging.getLogger(__name__)
+_CACHE_ERRORS = (OSError, sqlite3.Error, RuntimeError, AttributeError, LookupError, TypeError, ValueError)
 
 
 def _key(data):
@@ -51,28 +55,35 @@ def reset_run(data):
 def read_timeline(data):
     local = data.get("node_timeline")
     result = deepcopy(local) if isinstance(local, dict) else {}
+    key = _key(data)
     try:
-        if _key(data):
-            result.update(cache.get(_key(data), {}))
-    except Exception:
-        pass
+        if key:
+            result.update(cache.get(key, {}))
+    except _CACHE_ERRORS as exc:
+        logger.warning("Failed to read workflow timeline cache for key=%s (%s)", key, type(exc).__name__)
     return result
 
 
 def initialize_timeline(data):
+    key = _key(data)
     try:
-        if _key(data):
-            cache.set(_key(data), data.get("node_timeline", {}), TTL)
-    except Exception:
-        pass
+        if key:
+            cache.set(key, data.get("node_timeline", {}), TTL)
+    except _CACHE_ERRORS as exc:
+        logger.warning("Failed to initialize workflow timeline cache for key=%s (%s)", key, type(exc).__name__)
 
 
 def update_timeline(data, node_id, status):
     try:
         _update_timeline(data, node_id, status)
-    except Exception:
+    except _CACHE_ERRORS as exc:
         # Progress must never replace a task result or its original exception.
-        pass
+        logger.warning(
+            "Failed to update workflow timeline for node_id=%s status=%s (%s)",
+            node_id,
+            status,
+            type(exc).__name__,
+        )
 
 
 def _update_timeline(data, node_id, status):
@@ -106,15 +117,21 @@ def _update_timeline(data, node_id, status):
     local = data.get("node_timeline")
     local = update(deepcopy(local) if isinstance(local, dict) else {})
     data["node_timeline"] = local
-    if not _key(data):
+    key = _key(data)
+    if not key:
         return
     try:
         with cache.transact():
-            merged = update(cache.get(_key(data), {}))
-            cache.set(_key(data), merged, TTL)
+            merged = update(cache.get(key, {}))
+            cache.set(key, merged, TTL)
         data["node_timeline"] = merged
-    except Exception:
-        pass
+    except _CACHE_ERRORS as exc:
+        logger.warning(
+            "Failed to persist workflow timeline transaction for key=%s node_id=%s (%s)",
+            key,
+            node_id,
+            type(exc).__name__,
+        )
 
 
 def merge_timeline(data):

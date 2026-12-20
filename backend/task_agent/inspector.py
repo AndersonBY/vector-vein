@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from vv_agent._token_counting import count_tokens, resolve_model_token_limits
+
 from .projection import event_time
 from .usage import clean_usage, count as clean_count
 
@@ -31,19 +33,10 @@ def _iso_to_ms(value: Any) -> int | None:
 def _estimate_text_tokens(text: str, model: str = "") -> int:
     if not text:
         return 0
-    try:
-        from vv_agent._token_counting import count_tokens
-
-        counted = count_tokens(text, model=model)
-        if isinstance(counted, int) and counted >= 0:
-            return counted
-    except Exception:
-        pass
-    cjk = sum(
-        1 for ch in text
-        if "\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef"
-    )
-    return max(1, int(cjk * 1.5 + (len(text) - cjk) * 0.25))
+    counted = count_tokens(text, model=model)
+    if not isinstance(counted, int) or isinstance(counted, bool) or counted < 0:
+        raise ValueError(f"Invalid token count from vv_agent._token_counting.count_tokens: {counted!r}")
+    return counted
 
 
 def _resolve_model_window(model: str, snapshot: dict[str, Any]) -> int | None:
@@ -57,13 +50,8 @@ def _resolve_model_window(model: str, snapshot: dict[str, Any]) -> int | None:
             return val
     if not model:
         return None
-    try:
-        from vv_agent._token_counting import resolve_model_token_limits
-
-        window, _ = resolve_model_token_limits(model)
-        return clean_count(window)
-    except Exception:
-        return None
+    window, _ = resolve_model_token_limits(model)
+    return clean_count(window)
 
 
 def _normalize_usage(raw_usage: dict[str, Any] | None) -> dict[str, Any] | None:

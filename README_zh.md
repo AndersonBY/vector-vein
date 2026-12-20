@@ -90,7 +90,7 @@ Agent 读取本地数据并检索知识库口径后，核算出 5 天内共 649 
 
 ### 源码开发
 
-本地开发需要 **Python `>=3.12, <3.13`**（配合 [PDM](https://pdm.fming.dev/latest/#installation)）、**Node.js 22** 与 **pnpm 10**。
+本地开发需要 **Python `>=3.14, <3.15`**（配合 [PDM](https://pdm.fming.dev/latest/#installation)）、**Node.js 22** 与 **pnpm 11**。
 
 ```bash
 cd frontend && pnpm install

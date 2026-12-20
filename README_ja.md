@@ -90,7 +90,7 @@ Agent はサンプルデータを読み取ってナレッジベースの定義�
 
 ### ソースからの開発
 
-開発には **Python `>=3.12, <3.13`**（および [PDM](https://pdm.fming.dev/latest/#installation)）、**Node.js 22**、**pnpm 10** が必要です。
+開発には **Python `>=3.14, <3.15`**（および [PDM](https://pdm.fming.dev/latest/#installation)）、**Node.js 22**、**pnpm 11** が必要です。
 
 ```bash
 cd frontend && pnpm install
