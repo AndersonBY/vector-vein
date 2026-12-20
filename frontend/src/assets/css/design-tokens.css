@@ -1,0 +1,239 @@
+/* VectorVein Desktop — Operate Mode Design Tokens & Motion Primitives */
+
+:root,
+[data-theme="default"],
+.theme-default {
+  --vv-header-height: 56px;
+
+  /* Layered Neutral Surfaces */
+  --vv-bg-canvas: #f6f8fa;
+  --vv-bg-surface: #ffffff;
+  --vv-bg-elevated: #ffffff;
+  --vv-bg-subtle: #f1f4f8;
+  --vv-bg-muted: #e9eef5;
+  --vv-bg-hover: rgba(15, 23, 42, 0.045);
+  --vv-bg-active: rgba(14, 165, 198, 0.1);
+  --vv-bg-glass: rgba(255, 255, 255, 0.86);
+
+  /* Hairline Borders */
+  --vv-border: rgba(15, 23, 42, 0.085);
+  --vv-border-subtle: rgba(15, 23, 42, 0.055);
+  --vv-border-strong: rgba(15, 23, 42, 0.16);
+  --vv-border-focus: rgba(14, 165, 198, 0.48);
+
+  /* High-Contrast Ink Hierarchy */
+  --vv-text: #0f172a;
+  --vv-text-secondary: #475569;
+  --vv-text-tertiary: #64748b;
+  --vv-text-disabled: #94a3b8;
+
+  /* Brand & Semantic Accents */
+  --vv-accent: #0ea5c6;
+  --vv-accent-strong: #0284a8;
+  --vv-accent-soft: rgba(14, 165, 198, 0.1);
+  --vv-accent-soft-hover: rgba(14, 165, 198, 0.16);
+  --vv-accent-ring: 0 0 0 3px rgba(14, 165, 198, 0.16);
+
+  --vv-success: #15803d;
+  --vv-success-soft: rgba(21, 128, 61, 0.1);
+  --vv-warning: #b45309;
+  --vv-warning-soft: rgba(180, 83, 9, 0.11);
+  --vv-danger: #c83532;
+  --vv-danger-soft: rgba(200, 53, 50, 0.1);
+  --vv-info: #0369a1;
+  --vv-info-soft: rgba(3, 105, 161, 0.1);
+
+  /* Elevation & Radii */
+  --vv-radius-xs: 6px;
+  --vv-radius-sm: 8px;
+  --vv-radius-md: 12px;
+  --vv-radius-lg: 16px;
+  --vv-radius-pill: 999px;
+
+  --vv-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --vv-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --vv-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --vv-shadow-pop: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+
+  /* Typography & Motion */
+  --vv-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Roboto, sans-serif;
+  --vv-font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', Consolas, ui-monospace, monospace;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Legacy Variable Bridge */
+  --color-primary: var(--vv-accent);
+  --component-background: var(--vv-bg-surface);
+  --gray-background: var(--vv-bg-subtle);
+  --border-color: 1px solid var(--vv-border-strong);
+  --light-border: 1px solid var(--vv-border);
+  --site-text-color: var(--vv-text);
+  --site-secondary-text-color: var(--vv-text-secondary);
+  --site-light-text-color: var(--vv-text-tertiary);
+  --card-background: var(--vv-bg-surface);
+  --card-box-shadow: var(--vv-shadow-sm);
+  --card-hover-box-shadow: var(--vv-shadow-md);
+  --more-hover-background: var(--vv-bg-hover);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.32);
+}
+
+[data-theme="dark"],
+.theme-dark {
+  --vv-bg-canvas: #0d1014;
+  --vv-bg-surface: #13171d;
+  --vv-bg-elevated: #191f27;
+  --vv-bg-subtle: #181e26;
+  --vv-bg-muted: #202833;
+  --vv-bg-hover: rgba(255, 255, 255, 0.055);
+  --vv-bg-active: rgba(40, 197, 229, 0.14);
+  --vv-bg-glass: rgba(19, 23, 29, 0.88);
+
+  --vv-border: rgba(255, 255, 255, 0.09);
+  --vv-border-subtle: rgba(255, 255, 255, 0.055);
+  --vv-border-strong: rgba(255, 255, 255, 0.16);
+  --vv-border-focus: rgba(40, 197, 229, 0.54);
+
+  --vv-text: #f1f5f9;
+  --vv-text-secondary: #9aa7b8;
+  --vv-text-tertiary: #7c8aa0;
+  --vv-text-disabled: #546174;
+
+  --vv-accent: #28c5e5;
+  --vv-accent-strong: #58d5ee;
+  --vv-accent-soft: rgba(40, 197, 229, 0.14);
+  --vv-accent-soft-hover: rgba(40, 197, 229, 0.22);
+  --vv-accent-ring: 0 0 0 3px rgba(40, 197, 229, 0.2);
+
+  --vv-success: #4ade80;
+  --vv-success-soft: rgba(74, 222, 128, 0.14);
+  --vv-warning: #fbbf24;
+  --vv-warning-soft: rgba(251, 191, 36, 0.14);
+  --vv-danger: #f87171;
+  --vv-danger-soft: rgba(248, 113, 113, 0.14);
+  --vv-info: #38bdf8;
+  --vv-info-soft: rgba(56, 189, 248, 0.14);
+
+  --vv-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --vv-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --vv-shadow-md: 0 8px 22px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --vv-shadow-pop: 0 16px 38px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.36);
+
+  --color-primary: var(--vv-accent);
+  --component-background: var(--vv-bg-surface);
+  --gray-background: var(--vv-bg-subtle);
+  --border-color: 1px solid var(--vv-border-strong);
+  --light-border: 1px solid var(--vv-border);
+  --site-text-color: var(--vv-text);
+  --site-secondary-text-color: var(--vv-text-secondary);
+  --site-light-text-color: var(--vv-text-tertiary);
+  --card-background: var(--vv-bg-surface);
+  --card-box-shadow: var(--vv-shadow-sm);
+  --card-hover-box-shadow: var(--vv-shadow-md);
+  --more-hover-background: var(--vv-bg-hover);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+}
+
+html,
+body {
+  margin: 0;
+  background-color: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  font-family: var(--vv-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--vv-accent-soft-hover);
+  color: var(--vv-text);
+}
+
+/* Reusable Operate-mode utilities */
+.vv-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.vv-mono {
+  font-family: var(--vv-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.vv-pressable {
+  transition: transform 140ms var(--ease-out), background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+
+.vv-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.vv-surface-card {
+  background: var(--vv-bg-surface);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  box-shadow: var(--vv-shadow-xs);
+}
+
+/* Tactile focus ring without jarring outlines on mouse clicks */
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--vv-accent);
+  outline-offset: 2px;
+}
+
+/* Subtle global Ant Design refinements for crisp Operate aesthetics */
+.ant-btn {
+  transition: transform 140ms var(--ease-out), background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out) !important;
+}
+
+.ant-btn:active:not(:disabled):not(.ant-btn-link) {
+  transform: scale(0.97);
+}
+
+.ant-modal .ant-modal-content {
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  box-shadow: var(--vv-shadow-pop);
+}
+
+.ant-drawer .ant-drawer-content {
+  background: var(--vv-bg-surface);
+}
+
+.ant-drawer .ant-drawer-header {
+  border-bottom: 1px solid var(--vv-border);
+}
+
+.ant-dropdown .ant-dropdown-menu,
+.ant-popover .ant-popover-inner {
+  background-color: var(--vv-bg-elevated) !important;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  box-shadow: var(--vv-shadow-md);
+}
+
+.ant-segmented {
+  background: var(--vv-bg-subtle);
+  border: 1px solid var(--vv-border-subtle);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover, var(--scrollbar-thumb));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

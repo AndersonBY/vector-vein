@@ -197,6 +197,39 @@ const menuClick = async ({ key }) => {
   selectedKeys.value = [key]
 }
 
+const navGroups = [
+  {
+    key: 'models',
+    items: [
+      { key: 'endpoints', labelKey: 'settings.endpoints', icon: DatabaseNetworkPoint },
+      { key: 'llms', labelKey: 'settings.llms', icon: Robot },
+      { key: 'model_preferences', labelKey: 'components.model_picker.preferences_title', icon: Robot },
+      { key: 'custom_llms', labelKey: 'settings.custom_llms', icon: Robot },
+      { key: 'embedding_models', labelKey: 'settings.embedding_models', icon: CubeFive },
+      { key: 'rerank_models', labelKey: 'settings.rerank_models', icon: CubeFive },
+    ],
+  },
+  {
+    key: 'media_and_tools',
+    items: [
+      { key: 'asr', labelKey: 'settings.asr', icon: Microphone },
+      { key: 'tts', labelKey: 'settings.tts', icon: Acoustic },
+      { key: 'web_search', labelKey: 'settings.web_search', icon: Search },
+      { key: 'api', labelKey: 'settings.api_settings', icon: Api },
+      { key: 'email', labelKey: 'settings.email_settings', icon: Mail },
+    ],
+  },
+  {
+    key: 'desktop_and_app',
+    items: [
+      { key: 'shortcut', labelKey: 'settings.shortcut_settings', icon: KeyboardOne },
+      { key: 'notifications', labelKey: 'settings.notifications', icon: Remind },
+      { key: 'desktop', labelKey: 'settings.desktop_window.title', icon: LayoutFive },
+      { key: 'other', labelKey: 'settings.other', icon: More },
+    ],
+  },
+]
+
 const websiteDomainOptions = [
   { label: 'vectorvein.ai', value: 'vectorvein.ai' },
   { label: 'vectorvein.com', value: 'vectorvein.com' },
@@ -205,396 +238,577 @@ const websiteDomainOptions = [
 </script>
 
 <template>
-  <div class="main-container">
-    <div class="settings-toolbar">
-      <a-typography-text v-if="unsavedChanges" type="secondary" role="status">{{ t('settings.unsaved_notice') }}</a-typography-text>
-      <a-button type="primary" :loading="saving" :disabled="loading || !unsavedChanges" @click="saveSetting()">
-        {{ t('settings.save') }}
-      </a-button>
-    </div>
-    <a-layout class="main-layout">
-      <a-layout-sider class="sider-menu" :defaultCollapsed="collapsed" v-model:collapsed="collapsed" :trigger="null"
-        collapsible :collapsedWidth="48" @collapse="onCollapse" breakpoint="lg" :theme="componentTheme"
-        :style="{ overflowY: sidebarHover ? 'auto' : 'hidden' }" @mouseover="sidebarHover = true"
-        @mouseleave="sidebarHover = false">
-        <a-menu v-model:selectedKeys="selectedKeys" @click="menuClick" :theme="componentTheme" mode="inline"
-          style="height: 100%; padding-bottom: 40px;">
-          <a-menu-item key="endpoints">
-            <template #icon>
-              <DatabaseNetworkPoint />
-            </template>
-            {{ t('settings.endpoints') }}
-          </a-menu-item>
-          <a-menu-item key="llms">
-            <template #icon>
-              <Robot />
-            </template>
-            {{ t('settings.llms') }}
-          </a-menu-item>
-          <a-menu-item key="model_preferences">
-            <template #icon><Robot /></template>
-            {{ t('components.model_picker.preferences_title') }}
-          </a-menu-item>
-          <a-menu-item key="custom_llms">
-            <template #icon>
-              <Robot />
-            </template>
-            {{ t('settings.custom_llms') }}
-          </a-menu-item>
-          <a-menu-item key="asr">
-            <template #icon>
-              <Microphone />
-            </template>
-            {{ t('settings.asr') }}
-          </a-menu-item>
-          <a-menu-item key="tts">
-            <template #icon>
-              <Acoustic />
-            </template>
-            {{ t('settings.tts') }}
-          </a-menu-item>
-          <a-menu-item key="embedding_models">
-            <template #icon>
-              <CubeFive />
-            </template>
-            {{ t('settings.embedding_models') }}
-          </a-menu-item>
-          <a-menu-item key="rerank_models">
-            <template #icon><CubeFive /></template>
-            {{ t('settings.rerank_models') }}
-          </a-menu-item>
-          <a-menu-item key="web_search">
-            <template #icon>
-              <Search />
-            </template>
-            {{ t('settings.web_search') }}
-          </a-menu-item>
-          <a-menu-item key="api">
-            <template #icon>
-              <Api />
-            </template>
-            {{ t('settings.api_settings') }}
-          </a-menu-item>
-          <a-menu-item key="shortcut">
-            <template #icon>
-              <KeyboardOne />
-            </template>
-            {{ t('settings.shortcut_settings') }}
-          </a-menu-item>
-          <a-menu-item key="notifications">
-            <template #icon><Remind /></template>
-            {{ t('settings.notifications') }}
-          </a-menu-item>
-          <a-menu-item key="desktop">
-            <template #icon><LayoutFive /></template>
-            {{ t('settings.desktop_window.title') }}
-          </a-menu-item>
-          <a-menu-item key="email">
-            <template #icon>
-              <Mail />
-            </template>
-            {{ t('settings.email_settings') }}
-          </a-menu-item>
-          <a-menu-item key="other">
-            <template #icon>
-              <More />
-            </template>
-            {{ t('settings.other') }}
-          </a-menu-item>
-          <div class="collapse-button">
-            <IconButton :text="t(collapsed ? 'settings.expand_menu' : 'settings.collapse_menu')" @click="onCollapse(!collapsed)">
-              <template #icon><MenuFoldOne v-if="collapsed" /><MenuUnfoldOne v-else /></template>
-            </IconButton>
+  <div class="main-container" :class="{ 'is-collapsed': collapsed }">
+    <div class="settings-shell">
+      <aside class="settings-rail custom-scrollbar" :aria-label="t('components.layout.basicHeader.setting')">
+        <nav class="settings-nav">
+          <div v-for="(group, groupIndex) in navGroups" :key="group.key" class="nav-group">
+            <div v-if="groupIndex > 0" class="nav-group-divider" aria-hidden="true" />
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              :class="['settings-nav-item', 'vv-pressable', { 'is-active': selectedKeys[0] === item.key }]"
+              :title="t(item.labelKey)"
+              :aria-current="selectedKeys[0] === item.key ? 'page' : undefined"
+              @click="menuClick({ key: item.key })"
+            >
+              <component :is="item.icon" :size="16" class="nav-item-icon" />
+              <span class="nav-item-label">{{ t(item.labelKey) }}</span>
+            </button>
           </div>
-        </a-menu>
-      </a-layout-sider>
+        </nav>
 
-      <a-layout-content class="settings-content">
-        <a-card v-show="selectedKeys == 'desktop'" :title="t('settings.desktop_window.title')" :loading="loading">
-          <DesktopWindowSettings v-if="!loading && selectedKeys[0] === 'desktop'" />
-        </a-card>
-        <a-card v-show="selectedKeys == 'notifications'" :title="t('settings.notifications')" :loading="loading">
-          <NotificationSettings v-if="!loading" v-model="settingForm.data.notifications" />
-        </a-card>
-        <a-card v-show="selectedKeys == 'endpoints'" :title="t('settings.endpoints')" :loading="loading">
-          <EndpointSettings
-            ref="endpointEditor" :saving="saving" :save-settings="saveSetting" @dirty="endpointDraftDirty = $event"
-            v-if="settingForm.data?.llm_settings?.endpoints && settingForm.data.llm_settings?.backends.local"
-            v-model:endpoints="settingForm.data.llm_settings.endpoints"
-            v-model:localModels="settingForm.data.llm_settings.backends.local"
-            v-model:modelFamilyMap="settingForm.data.custom_llms" />
-        </a-card>
+        <div class="rail-footer">
+          <IconButton
+            size="small"
+            :text="t(collapsed ? 'settings.expand_menu' : 'settings.collapse_menu')"
+            @click="onCollapse(!collapsed)"
+          >
+            <template #icon>
+              <MenuFoldOne v-if="collapsed" :size="16" />
+              <MenuUnfoldOne v-else :size="16" />
+            </template>
+          </IconButton>
+        </div>
+      </aside>
 
-        <a-card v-show="selectedKeys == 'llms'" :title="t('settings.llms')" :loading="loading">
-          <LLMTabsSettings v-if="settingForm.data.llm_settings?.backends && settingForm.data.llm_settings?.endpoints"
-            v-model="settingForm.data.llm_settings.backends" :endpoints="settingForm.data.llm_settings.endpoints" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'model_preferences'" :title="t('components.model_picker.preferences_title')" :loading="loading">
-          <ModelPreferenceSettings v-if="!loading" v-model="settingForm.data.model_preferences" :options="preferenceOptions" :backends="settingForm.data.llm_settings?.backends || {}" />
-          <a-form layout="vertical" v-if="!loading && settingForm.data.workflow">
-            <a-form-item :label="t('settings.workflow_tool_call_data_generate_model')">
-              <a-cascader style="width: 100%;" v-model:value="settingForm.data.workflow.tool_call_data_generate_model" :options="chatModelOptions" />
-            </a-form-item>
-          </a-form>
-          <TaskAgentApprovalSettings v-if="!loading" v-model="settingForm.data.task_agent_approval" :options="preferenceOptions" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'custom_llms'" :title="t('settings.custom_llms')" :loading="loading">
-          <a-skeleton v-if="loading" active />
-          <CustomLLMSettings v-else v-model:localModels="settingForm.data.llm_settings.backends.local"
-            v-model:modelFamilyMap="settingForm.data.custom_llms"
-            :endpoints="settingForm.data.llm_settings.endpoints" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'embedding_models'" :title="t('settings.embedding_models')" :loading="loading">
-          <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="embedding" /></template>
-          <EmbeddingTabsSettings
-            v-if="settingForm.data.llm_settings?.embedding_backends && settingForm.data.llm_settings?.endpoints"
-            v-model="settingForm.data.llm_settings.embedding_backends"
-            :endpoints="settingForm.data.llm_settings.endpoints" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'rerank_models'" :title="t('settings.rerank_models')" :loading="loading">
-          <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="rerank" /></template>
-          <RerankSettings v-if="!loading" v-model:backends="settingForm.data.llm_settings.rerank_backends"
-            v-model:selection="settingForm.data.knowledge_retrieval.rerank" :endpoints="settingForm.data.llm_settings.endpoints || []" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'asr'" :title="t('settings.asr')" :loading="loading">
-          <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-            <a-form-item :label="t('settings.provider_for_asr')">
-              <a-select v-model:value="settingForm.data.asr.provider"
-                :options="[{ label: 'OpenAI', value: 'openai' }]" />
-            </a-form-item>
-          </a-form>
-          <a-tabs tab-position="left">
-            <a-tab-pane key="openai" tab="OpenAI">
-              <a-flex vertical justify="center" gap="middle">
-                <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-                  <a-form-item>
-                    <template #label>
-                      <a-typography-text style="text-wrap: wrap;">
-                        {{ t('settings.asr_openai_setting_same_as_llm') }}
-                      </a-typography-text>
-                    </template>
-                    <a-checkbox v-model:checked="settingForm.data.asr.openai.same_as_llm" />
-                  </a-form-item>
-                  <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('settings.openai_api_base')">
-                    <a-input v-model:value="settingForm.data.asr.openai.api_base" />
-                  </a-form-item>
-                  <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('settings.openai_api_key')">
-                    <a-input-password v-model:value="settingForm.data.asr.openai.api_key" />
-                  </a-form-item>
-                  <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('common.model')">
-                    <a-input v-model:value="settingForm.data.asr.openai.model" />
-                  </a-form-item>
-                </a-form>
-              </a-flex>
-            </a-tab-pane>
-          </a-tabs>
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'tts'" :title="t('settings.tts')" :loading="loading">
-          <TTSSettings v-model="settingForm.data.tts" />
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'web_search'" :title="t('settings.web_search')" :loading="loading">
-          <a-tabs tab-position="left">
-            <a-tab-pane key="jina.ai" tab="jina.ai">
-              <a-flex vertical justify="center" gap="middle">
-                <a-alert message="jina.ai" type="info">
-                  <template #description>
-                    <a-typography-link style="text-align: center;" target="_blank" href="https://jina.ai/reader/">
-                      https://jina.ai/reader/
-                    </a-typography-link>
-                  </template>
-                </a-alert>
-                <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-                  <a-form-item label="jina.ai API Key">
-                    <a-input-password v-model:value="settingForm.data.web_search.jinaai.api_key" />
-                  </a-form-item>
-                </a-form>
-              </a-flex>
-            </a-tab-pane>
-            <a-tab-pane key="deepseek" tab="DeepSeek">
-              <a-flex vertical justify="center" gap="middle">
-                <a-alert :message="t('settings.deepseek_search_title')" type="info">
-                  <template #description>
-                    <p>{{ t('settings.deepseek_search_hint') }}</p>
-                    <a-typography-link target="_blank" href="https://api-docs.deepseek.com/zh-cn/guides/search/">
-                      {{ t('settings.deepseek_search_docs') }}
-                    </a-typography-link>
-                  </template>
-                </a-alert>
-                <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-                  <a-form-item :label="t('settings.deepseek_search_endpoint')" :extra="t('settings.deepseek_search_endpoint_hint')">
-                    <a-input v-model:value="settingForm.data.web_search.deepseek.endpoint" />
-                  </a-form-item>
-                  <a-form-item label="API Key">
-                    <a-input-password v-model:value="settingForm.data.web_search.deepseek.api_key" />
-                  </a-form-item>
-                </a-form>
-              </a-flex>
-            </a-tab-pane>
-          </a-tabs>
-        </a-card>
-
-        <a-card v-show="selectedKeys == 'api'" :title="t('settings.api_settings')" :loading="loading">
-          <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-            <a-form-item :label="t('settings.api_enabled')">
-              <a-switch v-model:checked="settingForm.data.api.enabled" />
-            </a-form-item>
-
-            <a-form-item :label="t('settings.api_host')">
-              <a-input v-model:value="settingForm.data.api.host" :disabled="!settingForm.data.api.enabled" />
-            </a-form-item>
-
-            <a-form-item :label="t('settings.api_port')">
-              <a-input-number v-model:value="settingForm.data.api.port" :min="1024" :max="65535"
-                :disabled="!settingForm.data.api.enabled" style="width: 100%;" />
-            </a-form-item>
-
-            <a-form-item :label="t('settings.api_current_url')" v-if="settingForm.data.api.current_url">
-              <a-typography-text copyable>
-                {{ settingForm.data.api.current_url }}
+      <div class="settings-main">
+        <div class="settings-toolbar" :class="{ 'has-unsaved': unsavedChanges }">
+          <div class="toolbar-status">
+            <template v-if="unsavedChanges">
+              <span class="unsaved-dot" aria-hidden="true" />
+              <a-typography-text type="secondary" role="status" class="unsaved-text">
+                {{ t('settings.unsaved_notice') }}
               </a-typography-text>
-            </a-form-item>
+            </template>
+          </div>
+          <a-button type="primary" :loading="saving" :disabled="loading || !unsavedChanges" @click="saveSetting()">
+            {{ t('settings.save') }}
+          </a-button>
+        </div>
 
-            <a-alert :message="t('settings.api_restart_notice')" type="info" show-icon style="margin-top: 16px;" />
-          </a-form>
-        </a-card>
+        <div class="settings-content">
+          <a-card v-show="selectedKeys == 'desktop'" :bordered="false" class="settings-section" :title="t('settings.desktop_window.title')" :loading="loading">
+            <DesktopWindowSettings v-if="!loading && selectedKeys[0] === 'desktop'" />
+          </a-card>
 
-        <a-card v-show="selectedKeys == 'email'" :title="t('settings.email_settings')" :loading="loading">
-          <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-            <a-form-item :label="t('settings.email_user')">
-              <a-input v-model:value="settingForm.data.email.user" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'notifications'" :bordered="false" class="settings-section" :title="t('settings.notifications')" :loading="loading">
+            <NotificationSettings v-if="!loading" v-model="settingForm.data.notifications" />
+          </a-card>
 
-            <a-form-item :label="t('settings.email_password')">
-              <a-input-password v-model:value="settingForm.data.email.password" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'endpoints'" :bordered="false" class="settings-section" :title="t('settings.endpoints')" :loading="loading">
+            <EndpointSettings
+              ref="endpointEditor"
+              :saving="saving"
+              :save-settings="saveSetting"
+              @dirty="endpointDraftDirty = $event"
+              v-if="settingForm.data?.llm_settings?.endpoints && settingForm.data.llm_settings?.backends.local"
+              v-model:endpoints="settingForm.data.llm_settings.endpoints"
+              v-model:localModels="settingForm.data.llm_settings.backends.local"
+              v-model:modelFamilyMap="settingForm.data.custom_llms"
+            />
+          </a-card>
 
-            <a-form-item :label="t('settings.email_smtp_host')">
-              <a-input v-model:value="settingForm.data.email.smtp_host" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'llms'" :bordered="false" class="settings-section" :title="t('settings.llms')" :loading="loading">
+            <LLMTabsSettings
+              v-if="settingForm.data.llm_settings?.backends && settingForm.data.llm_settings?.endpoints"
+              v-model="settingForm.data.llm_settings.backends"
+              :endpoints="settingForm.data.llm_settings.endpoints"
+            />
+          </a-card>
 
-            <a-form-item :label="t('settings.email_smtp_port')">
-              <a-input-number v-model:value="settingForm.data.email.smtp_port" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'model_preferences'" :bordered="false" class="settings-section" :title="t('components.model_picker.preferences_title')" :loading="loading">
+            <ModelPreferenceSettings
+              v-if="!loading"
+              v-model="settingForm.data.model_preferences"
+              :options="preferenceOptions"
+              :backends="settingForm.data.llm_settings?.backends || {}"
+            />
+            <a-form layout="vertical" v-if="!loading && settingForm.data.workflow">
+              <a-form-item :label="t('settings.workflow_tool_call_data_generate_model')">
+                <a-cascader style="width: 100%;" v-model:value="settingForm.data.workflow.tool_call_data_generate_model" :options="chatModelOptions" />
+              </a-form-item>
+            </a-form>
+            <TaskAgentApprovalSettings v-if="!loading" v-model="settingForm.data.task_agent_approval" :options="preferenceOptions" />
+          </a-card>
 
-            <a-form-item :label="t('settings.email_smtp_ssl')">
-              <a-switch v-model:checked="settingForm.data.email.smtp_ssl" />
-            </a-form-item>
-          </a-form>
-        </a-card>
+          <a-card v-show="selectedKeys == 'custom_llms'" :bordered="false" class="settings-section" :title="t('settings.custom_llms')" :loading="loading">
+            <a-skeleton v-if="loading" active />
+            <CustomLLMSettings
+              v-else
+              v-model:localModels="settingForm.data.llm_settings.backends.local"
+              v-model:modelFamilyMap="settingForm.data.custom_llms"
+              :endpoints="settingForm.data.llm_settings.endpoints"
+            />
+          </a-card>
 
-        <a-card v-if="selectedKeys == 'shortcut'" :title="t('settings.shortcut_settings')" :loading="loading">
-          <ShortcutSettings v-model="settingForm.data.shortcuts" />
-        </a-card>
+          <a-card v-show="selectedKeys == 'embedding_models'" :bordered="false" class="settings-section" :title="t('settings.embedding_models')" :loading="loading">
+            <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="embedding" /></template>
+            <EmbeddingTabsSettings
+              v-if="settingForm.data.llm_settings?.embedding_backends && settingForm.data.llm_settings?.endpoints"
+              v-model="settingForm.data.llm_settings.embedding_backends"
+              :endpoints="settingForm.data.llm_settings.endpoints"
+            />
+          </a-card>
 
-        <a-card v-show="selectedKeys == 'other'" :title="t('settings.other')" :loading="loading">
-          <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-            <a-form-item :label="t('settings.website_domain')">
-              <a-select v-model:value="settingForm.data.website_domain" :options="websiteDomainOptions"
-                style="width: 100%;" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'rerank_models'" :bordered="false" class="settings-section" :title="t('settings.rerank_models')" :loading="loading">
+            <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="rerank" /></template>
+            <RerankSettings
+              v-if="!loading"
+              v-model:backends="settingForm.data.llm_settings.rerank_backends"
+              v-model:selection="settingForm.data.knowledge_retrieval.rerank"
+              :endpoints="settingForm.data.llm_settings.endpoints || []"
+            />
+          </a-card>
 
-            <a-form-item :label="t('settings.pexels_api_key')">
-              <a-input-password v-model:value="settingForm.data.pexels_api_key" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'asr'" :bordered="false" class="settings-section" :title="t('settings.asr')" :loading="loading">
+            <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+              <a-form-item :label="t('settings.provider_for_asr')">
+                <a-select v-model:value="settingForm.data.asr.provider" :options="[{ label: 'OpenAI', value: 'openai' }]" />
+              </a-form-item>
+            </a-form>
+            <a-tabs tab-position="left">
+              <a-tab-pane key="openai" tab="OpenAI">
+                <a-flex vertical justify="center" gap="middle">
+                  <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+                    <a-form-item>
+                      <template #label>
+                        <a-typography-text style="text-wrap: wrap;">
+                          {{ t('settings.asr_openai_setting_same_as_llm') }}
+                        </a-typography-text>
+                      </template>
+                      <a-checkbox v-model:checked="settingForm.data.asr.openai.same_as_llm" />
+                    </a-form-item>
+                    <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('settings.openai_api_base')">
+                      <a-input v-model:value="settingForm.data.asr.openai.api_base" />
+                    </a-form-item>
+                    <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('settings.openai_api_key')">
+                      <a-input-password v-model:value="settingForm.data.asr.openai.api_key" />
+                    </a-form-item>
+                    <a-form-item v-if="!settingForm.data.asr.openai.same_as_llm" :label="t('common.model')">
+                      <a-input v-model:value="settingForm.data.asr.openai.model" />
+                    </a-form-item>
+                  </a-form>
+                </a-flex>
+              </a-tab-pane>
+            </a-tabs>
+          </a-card>
 
-            <a-form-item :label="t('settings.stable_diffusion_base_url')">
-              <a-input v-model:value="settingForm.data.stable_diffusion_base_url" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'tts'" :bordered="false" class="settings-section" :title="t('settings.tts')" :loading="loading">
+            <TTSSettings v-model="settingForm.data.tts" />
+          </a-card>
 
-            <a-form-item :label="t('settings.stability_key')">
-              <a-input-password v-model:value="settingForm.data.stability_key" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'web_search'" :bordered="false" class="settings-section" :title="t('settings.web_search')" :loading="loading">
+            <a-tabs tab-position="left">
+              <a-tab-pane key="jina.ai" tab="jina.ai">
+                <a-flex vertical justify="center" gap="middle">
+                  <a-alert message="jina.ai" type="info">
+                    <template #description>
+                      <a-typography-link style="text-align: center;" target="_blank" href="https://jina.ai/reader/">
+                        https://jina.ai/reader/
+                      </a-typography-link>
+                    </template>
+                  </a-alert>
+                  <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+                    <a-form-item label="jina.ai API Key">
+                      <a-input-password v-model:value="settingForm.data.web_search.jinaai.api_key" />
+                    </a-form-item>
+                  </a-form>
+                </a-flex>
+              </a-tab-pane>
+              <a-tab-pane key="deepseek" tab="DeepSeek">
+                <a-flex vertical justify="center" gap="middle">
+                  <a-alert :message="t('settings.deepseek_search_title')" type="info">
+                    <template #description>
+                      <p>{{ t('settings.deepseek_search_hint') }}</p>
+                      <a-typography-link target="_blank" href="https://api-docs.deepseek.com/zh-cn/guides/search/">
+                        {{ t('settings.deepseek_search_docs') }}
+                      </a-typography-link>
+                    </template>
+                  </a-alert>
+                  <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+                    <a-form-item :label="t('settings.deepseek_search_endpoint')" :extra="t('settings.deepseek_search_endpoint_hint')">
+                      <a-input v-model:value="settingForm.data.web_search.deepseek.endpoint" />
+                    </a-form-item>
+                    <a-form-item label="API Key">
+                      <a-input-password v-model:value="settingForm.data.web_search.deepseek.api_key" />
+                    </a-form-item>
+                  </a-form>
+                </a-flex>
+              </a-tab-pane>
+            </a-tabs>
+          </a-card>
 
-            <a-form-item :label="t('settings.use_system_proxy')">
-              <a-checkbox v-model:checked="settingForm.data.use_system_proxy" />
-            </a-form-item>
+          <a-card v-show="selectedKeys == 'api'" :bordered="false" class="settings-section" :title="t('settings.api_settings')" :loading="loading">
+            <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+              <a-form-item :label="t('settings.api_enabled')">
+                <a-switch v-model:checked="settingForm.data.api.enabled" />
+              </a-form-item>
 
-            <a-form-item :label="t('settings.skip_ssl_verification')">
-              <a-checkbox v-model:checked="settingForm.data.skip_ssl_verification" />
-            </a-form-item>
+              <a-form-item :label="t('settings.api_host')">
+                <a-input v-model:value="settingForm.data.api.host" :disabled="!settingForm.data.api.enabled" class="vv-mono" />
+              </a-form-item>
 
-            <a-form-item :label="t('settings.output_folder')">
-              <div class="directory-picker">
-                <span class="directory-path" :title="settingForm.data.output_folder">{{ settingForm.data.output_folder }}</span>
-                <IconButton :text="t('settings.select_folder')" @click="selectFolder('output_folder')"><template #icon><FolderOpen /></template></IconButton>
-              </div>
-            </a-form-item>
+              <a-form-item :label="t('settings.api_port')">
+                <a-input-number
+                  v-model:value="settingForm.data.api.port"
+                  :min="1024"
+                  :max="65535"
+                  :disabled="!settingForm.data.api.enabled"
+                  class="vv-tabular"
+                  style="width: 100%;"
+                />
+              </a-form-item>
 
-            <a-form-item :label="t('settings.log_path')">
-              <div class="directory-picker">
-                <span class="directory-path" :title="settingForm.data.log_path">{{ settingForm.data.log_path }}</span>
-                <IconButton :text="t('settings.select_folder')" @click="selectFolder('log_path')"><template #icon><FolderOpen /></template></IconButton>
-              </div>
-            </a-form-item>
+              <a-form-item :label="t('settings.api_current_url')" v-if="settingForm.data.api.current_url">
+                <a-typography-text copyable class="vv-mono">
+                  {{ settingForm.data.api.current_url }}
+                </a-typography-text>
+              </a-form-item>
 
-            <a-form-item :label="t('settings.data_path')">
-              <div class="directory-picker">
-                <span class="directory-path" :title="settingForm.data.data_path">{{ settingForm.data.data_path }}</span>
-                <IconButton :text="t('settings.select_folder')" @click="selectFolder('data_path')"><template #icon><FolderOpen /></template></IconButton>
-              </div>
-            </a-form-item>
-          </a-form>
-        </a-card>
+              <a-alert :message="t('settings.api_restart_notice')" type="info" show-icon style="margin-top: 16px;" />
+            </a-form>
+          </a-card>
 
-      </a-layout-content>
-    </a-layout>
+          <a-card v-show="selectedKeys == 'email'" :bordered="false" class="settings-section" :title="t('settings.email_settings')" :loading="loading">
+            <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+              <a-form-item :label="t('settings.email_user')">
+                <a-input v-model:value="settingForm.data.email.user" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.email_password')">
+                <a-input-password v-model:value="settingForm.data.email.password" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.email_smtp_host')">
+                <a-input v-model:value="settingForm.data.email.smtp_host" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.email_smtp_port')">
+                <a-input-number v-model:value="settingForm.data.email.smtp_port" class="vv-tabular" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.email_smtp_ssl')">
+                <a-switch v-model:checked="settingForm.data.email.smtp_ssl" />
+              </a-form-item>
+            </a-form>
+          </a-card>
+
+          <a-card v-if="selectedKeys == 'shortcut'" :bordered="false" class="settings-section" :title="t('settings.shortcut_settings')" :loading="loading">
+            <ShortcutSettings v-model="settingForm.data.shortcuts" />
+          </a-card>
+
+          <a-card v-show="selectedKeys == 'other'" :bordered="false" class="settings-section" :title="t('settings.other')" :loading="loading">
+            <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
+              <a-form-item :label="t('settings.website_domain')">
+                <a-select v-model:value="settingForm.data.website_domain" :options="websiteDomainOptions" style="width: 100%;" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.pexels_api_key')">
+                <a-input-password v-model:value="settingForm.data.pexels_api_key" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.stable_diffusion_base_url')">
+                <a-input v-model:value="settingForm.data.stable_diffusion_base_url" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.stability_key')">
+                <a-input-password v-model:value="settingForm.data.stability_key" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.use_system_proxy')">
+                <a-checkbox v-model:checked="settingForm.data.use_system_proxy" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.skip_ssl_verification')">
+                <a-checkbox v-model:checked="settingForm.data.skip_ssl_verification" />
+              </a-form-item>
+
+              <a-form-item :label="t('settings.output_folder')">
+                <div class="directory-picker">
+                  <span class="directory-path" :title="settingForm.data.output_folder">{{ settingForm.data.output_folder }}</span>
+                  <IconButton :text="t('settings.select_folder')" @click="selectFolder('output_folder')"><template #icon><FolderOpen /></template></IconButton>
+                </div>
+              </a-form-item>
+
+              <a-form-item :label="t('settings.log_path')">
+                <div class="directory-picker">
+                  <span class="directory-path" :title="settingForm.data.log_path">{{ settingForm.data.log_path }}</span>
+                  <IconButton :text="t('settings.select_folder')" @click="selectFolder('log_path')"><template #icon><FolderOpen /></template></IconButton>
+                </div>
+              </a-form-item>
+
+              <a-form-item :label="t('settings.data_path')">
+                <div class="directory-picker">
+                  <span class="directory-path" :title="settingForm.data.data_path">{{ settingForm.data.data_path }}</span>
+                  <IconButton :text="t('settings.select_folder')" @click="selectFolder('data_path')"><template #icon><FolderOpen /></template></IconButton>
+                </div>
+              </a-form-item>
+            </a-form>
+          </a-card>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.directory-picker { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
-.directory-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
 .main-container {
-  background-color: var(--gray-background);
-  padding-top: 64px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-height: calc(100vh - 64px);
+  background-color: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  min-height: calc(100vh - var(--vv-header-height, 56px));
 }
 
-.main-layout {
+.settings-shell {
+  display: flex;
+  align-items: flex-start;
+  gap: 32px;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 20px 28px 64px;
+}
+
+.settings-rail {
+  position: sticky;
+  top: calc(var(--vv-header-height, 56px) + 20px);
+  width: 220px;
+  flex: 0 0 220px;
+  max-height: calc(100vh - var(--vv-header-height, 56px) - 40px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  background: var(--vv-bg-surface);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  box-shadow: var(--vv-shadow-xs);
+  transition: width 180ms var(--ease-out), flex-basis 180ms var(--ease-out);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group-divider {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--vv-border-subtle);
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  padding: 0 40px 60px;
-  max-width: 72rem;
-  gap: 0.75rem;
-  background-color: var(--gray-background);
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--vv-radius-sm);
+  background: transparent;
+  color: var(--vv-text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.nav-item-icon {
+  flex-shrink: 0;
+  color: var(--vv-text-tertiary);
+  transition: color 140ms var(--ease-out);
+}
+
+.nav-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .settings-nav-item:hover:not(.is-active) {
+    background: var(--vv-bg-hover);
+    color: var(--vv-text);
+  }
+
+  .settings-nav-item:hover:not(.is-active) .nav-item-icon {
+    color: var(--vv-text-secondary);
+  }
+}
+
+.settings-nav-item.is-active {
+  background: var(--vv-accent-soft);
+  color: var(--vv-text);
+}
+
+.settings-nav-item.is-active .nav-item-icon {
+  color: var(--vv-accent);
+}
+
+.rail-footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--vv-border-subtle);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.is-collapsed .settings-rail {
+  width: 54px;
+  flex-basis: 54px;
+  padding: 8px 6px;
+}
+
+.is-collapsed .settings-nav-item {
+  justify-content: center;
+  padding: 0;
+}
+
+.is-collapsed .nav-item-label {
+  display: none;
+}
+
+.is-collapsed .rail-footer {
+  justify-content: center;
+}
+
+.settings-main {
+  flex: 1;
+  min-width: 0;
+  max-width: 860px;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-toolbar {
+  position: sticky;
+  top: var(--vv-header-height, 56px);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+  margin: -10px -14px 12px;
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid transparent;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+
+.settings-toolbar.has-unsaved {
+  border-color: var(--vv-border-focus);
+  box-shadow: var(--vv-shadow-sm);
+}
+
+.toolbar-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.unsaved-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--vv-warning);
+  flex-shrink: 0;
+}
+
+.unsaved-text {
+  font-size: 13px;
 }
 
 .settings-content {
   min-width: 0;
 }
 
-.sider-menu {
-  background: var(--component-background);
-  overflow-x: hidden;
-  border: var(--light-border);
-  border-radius: 10px;
+.settings-section {
+  background: transparent;
+  box-shadow: none;
 }
 
-.sider-menu .collapse-button {
-  position: absolute;
-  bottom: 0;
+.settings-section :deep(.ant-card-head) {
+  padding: 0 0 14px;
+  min-height: auto;
+  border-bottom: 1px solid var(--vv-border);
+  background: transparent;
 }
-.settings-toolbar {
-  position: sticky;
-  top: 64px;
-  z-index: 5;
+
+.settings-section :deep(.ant-card-head-title) {
+  padding: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--vv-text);
+}
+
+.settings-section :deep(.ant-card-extra) {
+  padding: 0;
+}
+
+.settings-section :deep(.ant-card-body) {
+  padding: 22px 0 8px;
+}
+
+.directory-picker {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 16px;
+  gap: 8px;
+  min-width: 0;
   width: 100%;
-  max-width: 72rem;
-  padding: 12px 40px;
-  background: var(--gray-background);
+  padding: 4px 8px 4px 12px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-surface);
+}
+
+.directory-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vv-font-mono);
+  font-size: 12.5px;
+  color: var(--vv-text-secondary);
+}
+
+@media (max-width: 860px) {
+  .settings-shell {
+    gap: 16px;
+    padding: 16px 14px 48px;
+  }
+
+  .settings-rail {
+    width: 54px;
+    flex-basis: 54px;
+    padding: 8px 6px;
+  }
+
+  .settings-nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .nav-item-label {
+    display: none;
+  }
+
+  .rail-footer {
+    justify-content: center;
+  }
 }
 </style>

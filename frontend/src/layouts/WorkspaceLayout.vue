@@ -16,8 +16,8 @@ const openTour = ref(false)
 const initialSetupModalOpen = ref(false)
 
 onBeforeMount(async () => {
-  const maxRetries = 3;
-  const retryDelay = 1000;
+  const maxRetries = 3
+  const retryDelay = 1000
 
   const tryFetchSettings = async (retryCount = 0) => {
     try {
@@ -38,7 +38,7 @@ onBeforeMount(async () => {
     } catch (error) {
       if (retryCount < maxRetries) {
         console.warn(`Fetch setting failed, retry in ${retryDelay}ms (${retryCount + 1}/${maxRetries})`, error)
-        await new Promise(resolve => setTimeout(resolve, retryDelay))
+        await new Promise((resolve) => setTimeout(resolve, retryDelay))
         return tryFetchSettings(retryCount + 1)
       }
       console.error('Failed to fetch settings after multiple attempts', error)
@@ -64,15 +64,15 @@ const onTourClose = () => {
   openTour.value = false
 }
 </script>
+
 <template>
-  <a-spin :spinning="loading" v-if="loading" style="min-height: 100vh; background-color: var(--component-background);">
-    <div style="min-height: 100vh;">
-    </div>
+  <a-spin :spinning="loading" v-if="loading" class="workspace-loading-shell">
+    <div style="min-height: 100vh;" />
   </a-spin>
   <a-layout v-else class="workspace-layout custom-scrollbar">
     <BasicHeader />
     <a-layout-content class="layout-content-container">
-      <router-view class="content-view-container"></router-view>
+      <router-view class="content-view-container" />
     </a-layout-content>
 
     <a-tour v-model:current="tourCurrentStep" :open="openTour" :steps="tourSteps" @close="onTourClose" />
@@ -80,23 +80,21 @@ const onTourClose = () => {
     <a-back-top />
   </a-layout>
 </template>
-<style>
-.logo {
-  float: left;
-}
 
-.logo img {
-  height: 30px;
+<style>
+.workspace-loading-shell {
+  min-height: 100vh;
+  background-color: var(--vv-bg-canvas);
 }
 
 .workspace-layout {
   min-height: 100vh;
-  overflow-y: scroll;
-  background-color: var(--component-background);
+  background-color: var(--vv-bg-canvas);
 }
 
 .layout-content-container {
-  margin-top: 64px;
+  margin-top: var(--vv-header-height, 56px);
+  min-height: calc(100vh - var(--vv-header-height, 56px));
   z-index: 0;
 }
 
@@ -113,5 +111,4 @@ const onTourClose = () => {
   bottom: 150px;
   right: 0;
 }
-
 </style>

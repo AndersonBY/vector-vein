@@ -62,7 +62,7 @@ function addModel(model) {
       </a-popconfirm>
     </a-flex>
     <a-tabs tab-position="left" v-model:activeKey="selectedModelFamily" @change="handleTabChange">
-      <a-tab-pane v-for="[family, models] in Object.entries(modelFamilyMap)" :key="family" :tab="family">
+      <a-tab-pane v-for="[family, models] in Object.entries(modelFamilyMap || {})" :key="family" :tab="family">
         <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
           <a-form-item>
             <template #label>

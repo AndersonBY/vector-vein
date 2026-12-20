@@ -18,7 +18,7 @@ const { t } = useI18n()
   </section>
 </template>
 <style scoped>
-section { margin-top: 24px; padding-top: 20px; border-top: var(--light-border); }
-h3 { font-size: 16px; font-weight: 500; }
-p { color: var(--site-secondary-text-color); line-height: 1.65; }
+section { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--vv-border); }
+h3 { font-size: 15px; font-weight: 600; color: var(--vv-text); }
+p { color: var(--vv-text-secondary); line-height: 1.65; }
 </style>

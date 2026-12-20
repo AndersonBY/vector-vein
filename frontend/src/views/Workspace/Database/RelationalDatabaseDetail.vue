@@ -36,13 +36,14 @@ const databaseTables = reactive({
       title: t('workspace.databaseDetail.table_status'),
       key: 'status',
       dataIndex: 'status',
-      width: '100px',
+      width: '120px',
     },
     {
       title: t('workspace.databaseDetail.table_current_rows'),
       key: 'current_rows',
       dataIndex: 'current_rows',
-      width: '120px',
+      width: '130px',
+      align: 'right',
     },
     {
       title: t('common.create_time'),
@@ -50,12 +51,13 @@ const databaseTables = reactive({
       dataIndex: 'create_time',
       sorter: true,
       sortDirections: ['descend', 'ascend'],
-      width: '150px',
+      width: '170px',
     },
     {
       title: t('common.action'),
       key: 'action',
-      width: '80px',
+      width: '88px',
+      align: 'right',
     }
   ],
   data: [],
@@ -67,6 +69,7 @@ const databaseTables = reactive({
     total: databaseTables.total,
     current: databaseTables.current,
     pageSize: databaseTables.pageSize,
+    hideOnSinglePage: true,
   })),
   handleTableChange: (page, filters, sorter) => {
     databaseTables.load({
@@ -86,9 +89,9 @@ const databaseTables = reactive({
           await router.push({ name: 'RelationalDatabaseTableDetail', params: { databaseId, tableId: record.tid } })
         }
       },
-      onMouseenter: (event) => { databaseTables.hoverRowTid = record.tid },
-      onMouseleave: (event) => { databaseTables.hoverRowTid = null }
-    };
+      onMouseenter: () => { databaseTables.hoverRowTid = record.tid },
+      onMouseleave: () => { databaseTables.hoverRowTid = null }
+    }
   },
   load: async (params) => {
     databaseTables.loading = true
@@ -99,6 +102,7 @@ const databaseTables = reactive({
     if (res.status == 200) {
       databaseTables.data = res.data.tables.map(item => {
         item.create_time = formatTime(item.create_time)
+        item.key = item.tid
         return item
       })
     } else {
@@ -110,6 +114,7 @@ const databaseTables = reactive({
     databaseTables.loading = false
   }
 })
+
 const getDatabase = async () => {
   databaseTables.load({})
   const getDatabaseResponse = await relationalDatabaseAPI('get', { rid: databaseId })
@@ -146,7 +151,7 @@ const infoEditorModal = reactive({
   },
   ok: async () => {
     const response = await relationalDatabaseAPI('update', {
-      'rid': databaseId,
+      rid: databaseId,
       ...infoEditorModal.form,
     })
     if (response.status == 200) {
@@ -161,103 +166,267 @@ const infoEditorModal = reactive({
 </script>
 
 <template>
-  <div class="dataspace-container">
-    <a-row align="center" :gutter="[16, 16]">
-      <a-col :xl="18" :lg="20" :md="22" :sm="24" :xs="24">
-        <a-breadcrumb>
-          <a-breadcrumb-item>
-            <router-link :to="{ name: 'DataSpaceMain', query: { tab: 'relational-database' } }">
-              <FileCabinet />
-              {{ t('components.layout.basicHeader.data_space') }}
-            </router-link>
-          </a-breadcrumb-item>
-          <a-breadcrumb-item>
-            <DatabaseSetting />
-            {{ databaseInfo.name }}
-          </a-breadcrumb-item>
-        </a-breadcrumb>
-      </a-col>
-      <a-col :xl="18" :lg="20" :md="22" :sm="24" :xs="24">
-        <a-card :loading="loading">
-          <template #title>
-            <a-flex vertical gap="small" class="card-title">
-              <a-typography-title :level="2" style="margin-bottom: 0;" :content="databaseInfo.name" />
-            </a-flex>
+  <div class="rdb-detail-page">
+    <div class="rdb-detail-inner">
+      <a-breadcrumb class="rdb-breadcrumb">
+        <a-breadcrumb-item>
+          <router-link :to="{ name: 'DataSpaceMain', query: { tab: 'relational-database' } }" class="crumb-link">
+            <FileCabinet :size="14" />
+            <span>{{ t('components.layout.basicHeader.data_space') }}</span>
+          </router-link>
+        </a-breadcrumb-item>
+        <a-breadcrumb-item>
+          <span class="crumb-current">
+            <DatabaseSetting :size="14" />
+            <span>{{ databaseInfo.name }}</span>
+          </span>
+        </a-breadcrumb-item>
+      </a-breadcrumb>
+
+      <header class="rdb-header">
+        <div class="rdb-header-left">
+          <h1 class="rdb-title">{{ databaseInfo.name }}</h1>
+          <div class="rdb-tab-switcher" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeKey === 'table'"
+              :class="['tab-pill', 'vv-pressable', { 'is-active': activeKey === 'table' }]"
+              @click="activeKey = 'table'"
+            >
+              {{ t('workspace.databaseDetail.table') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeKey === 'run-sql'"
+              :class="['tab-pill', 'vv-pressable', { 'is-active': activeKey === 'run-sql' }]"
+              @click="activeKey = 'run-sql'"
+            >
+              {{ t('workspace.databaseDetail.run_sql') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="rdb-header-actions">
+          <IconButton :text="t('workspace.databaseDetail.modify_database_info')" type="default" @click="infoEditorModal.show">
+            <template #icon><Edit :size="15" /></template>
+          </IconButton>
+          <IconButton
+            :text="t('workspace.databaseDetail.add_object')"
+            type="default"
+            @click="router.push({ name: 'RelationalDatabaseTableCreate', params: { databaseId } })"
+          >
+            <template #icon><Upload :size="15" /></template>
+          </IconButton>
+        </div>
+      </header>
+
+      <a-skeleton v-if="loading" active :paragraph="{ rows: 5 }" />
+
+      <div v-else class="vv-surface-card rdb-content-surface">
+        <a-table
+          v-if="activeKey === 'table'"
+          :loading="databaseTables.loading"
+          :customRow="databaseTables.customRow"
+          :columns="databaseTables.columns"
+          :data-source="databaseTables.data"
+          :pagination="databaseTables.pagination"
+          @change="databaseTables.handleTableChange"
+        >
+          <template #headerCell="{ column }">
+            <template v-if="column.key === 'name'">
+              {{ t('workspace.databaseDetail.table_name') }}
+            </template>
           </template>
-          <template #extra>
-            <a-flex gap="middle">
-              <IconButton :text="t('workspace.databaseDetail.modify_database_info')" type="text" size="large" @click="infoEditorModal.show">
-                <template #icon><Edit /></template>
-              </IconButton>
-              <a-modal ok-type="default" :title="t('workspace.databaseDetail.modify_database_info')" @ok="infoEditorModal.ok"
-                :confirm-loading="infoEditorModal.createLoading" v-model:open="infoEditorModal.open">
-                <a-form :model="databaseInfo" layout="vertical">
-                  <a-form-item :label="t('workspace.dataSpace.database_name')" name="name"
-                    :rules="[{ required: true }]">
-                    <a-input v-model:value="infoEditorModal.form.name" />
-                  </a-form-item>
-                </a-form>
-              </a-modal>
-              <IconButton :text="t('workspace.databaseDetail.add_object')" type="text" size="large"
-                  @click="router.push({ name: 'RelationalDatabaseTableCreate', params: { databaseId } })">
-                <template #icon><Upload /></template>
-              </IconButton>
-            </a-flex>
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'name'">
+              <a-typography-text v-if="record.status == 'PR'" disabled class="table-name">
+                {{ record.name }}
+                <LoadingFour :spin="true" />
+              </a-typography-text>
+              <a-typography-text v-else strong class="table-name">
+                {{ record.name }}
+              </a-typography-text>
+            </template>
+            <template v-else-if="column.key === 'status'">
+              <a-tag :color="statusColorMap[record.status]" :bordered="false" class="status-tag">
+                {{ t(`status.${record.status}`) }}
+              </a-tag>
+            </template>
+            <template v-else-if="column.key === 'current_rows'">
+              <span class="vv-tabular rows-cell">{{ record.current_rows ?? 0 }}</span>
+            </template>
+            <template v-else-if="column.key === 'create_time'">
+              <span class="vv-tabular time-cell">{{ record.create_time }}</span>
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <div v-if="record.status != 'PR'" @click.stop>
+                <a-popconfirm
+                  ok-type="default"
+                  placement="leftTop"
+                  :title="t('workspace.databaseDetail.delete_confirm')"
+                  @confirm="deleteTable(record.tid)"
+                >
+                  <IconButton :text="t('common.delete')" type="text" size="small" danger>
+                    <template #icon><Delete :size="15" /></template>
+                  </IconButton>
+                </a-popconfirm>
+              </div>
+            </template>
           </template>
-          <a-tabs v-model:activeKey="activeKey" tab-position="left">
-            <a-tab-pane key="table" :tab="t('workspace.databaseDetail.table')">
-              <a-table :loading="databaseTables.loading" :customRow="databaseTables.customRow"
-                :columns="databaseTables.columns" :data-source="databaseTables.data"
-                :pagination="databaseTables.pagination" @change="databaseTables.handleTableChange">
-                <template #headerCell="{ column }">
-                  <template v-if="column.key === 'name'">
-                    {{ t('workspace.databaseDetail.table_name') }}
-                  </template>
-                </template>
-                <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'name'">
-                    <a-typography-text v-if="record.status == 'PR'" disabled class="table-name">
-                      {{ record.name }}
-                      <LoadingFour :spin="true" />
-                    </a-typography-text>
-                    <a-typography-text v-else class="table-name">
-                      {{ record.name }}
-                    </a-typography-text>
-                  </template>
-                  <template v-else-if="column.key === 'status'">
-                    <a-tag :color="statusColorMap[record.status]" :bordered="false">
-                      {{ t(`status.${record.status}`) }}
-                    </a-tag>
-                  </template>
-                  <template v-else-if="column.key === 'action'">
-                    <template v-if="record.status != 'PR'">
-                      <a-popconfirm ok-type="default" placement="leftTop" :title="t('workspace.databaseDetail.delete_confirm')"
-                        @confirm="deleteTable(record.tid)">
-                        <IconButton :text="t('common.delete')" type="text" danger>
-                          <template #icon><Delete /></template>
-                        </IconButton>
-                      </a-popconfirm>
-                    </template>
-                  </template>
-                </template>
-              </a-table>
-            </a-tab-pane>
-            <a-tab-pane key="run-sql" :tab="t('workspace.databaseDetail.run_sql')">
-              <SQLInteract :database-id="databaseId" />
-            </a-tab-pane>
-          </a-tabs>
-        </a-card>
-      </a-col>
-    </a-row>
+        </a-table>
+
+        <div v-else class="sql-panel">
+          <SQLInteract :database-id="databaseId" />
+        </div>
+      </div>
+
+      <a-modal
+        ok-type="default"
+        :title="t('workspace.databaseDetail.modify_database_info')"
+        @ok="infoEditorModal.ok"
+        :confirm-loading="infoEditorModal.createLoading"
+        v-model:open="infoEditorModal.open"
+      >
+        <a-form :model="databaseInfo" layout="vertical" class="modal-form">
+          <a-form-item :label="t('workspace.dataSpace.database_name')" name="name" :rules="[{ required: true }]">
+            <a-input v-model:value="infoEditorModal.form.name" @press-enter="infoEditorModal.ok" />
+          </a-form-item>
+        </a-form>
+      </a-modal>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.dataspace-container {
-  padding: 16px;
+.rdb-detail-page {
+  min-height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  padding: 20px 28px 40px;
 }
 
-.dataspace-container .card-title {
-  padding: 10px 0;
+.rdb-detail-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rdb-breadcrumb {
+  font-size: 13px;
+}
+
+.crumb-link,
+.crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rdb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--vv-border);
+}
+
+.rdb-header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  min-width: 0;
+}
+
+.rdb-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--vv-text);
+}
+
+.rdb-tab-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--vv-bg-subtle);
+  border: 1px solid var(--vv-border-subtle);
+}
+
+.tab-pill {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--vv-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tab-pill:hover:not(.is-active) {
+    color: var(--vv-text);
+    background: var(--vv-bg-hover);
+  }
+}
+
+.tab-pill.is-active {
+  background: var(--vv-bg-surface);
+  color: var(--vv-text);
+  box-shadow: var(--vv-shadow-xs);
+}
+
+.rdb-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rdb-content-surface {
+  overflow: hidden;
+}
+
+.sql-panel {
+  padding: 20px;
+}
+
+.table-name {
+  font-size: 14px;
+}
+
+.status-tag {
+  margin: 0;
+  border-radius: var(--vv-radius-pill);
+}
+
+.rows-cell {
+  font-weight: 500;
+  color: var(--vv-text);
+}
+
+.time-cell {
+  font-size: 13px;
+  color: var(--vv-text-secondary);
+}
+
+.modal-form {
+  margin-top: 8px;
+}
+
+@media (max-width: 760px) {
+  .rdb-detail-page {
+    padding: 16px 14px 32px;
+  }
 }
 </style>

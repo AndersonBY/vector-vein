@@ -1,6 +1,6 @@
 import { defineComponent, h } from 'vue'
 import {
-  PhArrowCounterClockwise, PhActivity, PhAlarm, PhArrowClockwise, PhArrowLineDown, PhArrowLineUp, PhArrowSquareOut, PhArrowsClockwise, PhArrowsOut, PhBell, PhCalendar, PhBellSlash, PhBookOpen, PhBookmark, PhBracketsCurly, PhBug, PhCaretDoubleLeft, PhCaretDoubleRight, PhCaretDown, PhCaretLeft, PhCaretRight, PhCaretUp, PhChartLine, PhChartPolar, PhChats, PhCheck, PhCheckCircle, PhCircle, PhClock, PhCode, PhCopy, PhCornersIn, PhCornersOut, PhCube, PhCursorClick, PhDatabase, PhDot, PhDotsThree, PhDownload, PhEnvelope, PhEye, PhEyeClosed, PhFile, PhFileAudio, PhFileCode, PhFileDoc, PhFilePdf, PhFileText, PhFileTxt, PhFileXls, PhFileZip, PhFiles, PhFolderOpen, PhFloppyDisk, PhGear, PhGitBranch, PhGithubLogo, PhGraph, PhHourglassHigh, PhHouse, PhImage, PhImages, PhInfo, PhKeyboard, PhLayout, PhLightning, PhLink, PhLinkBreak, PhList, PhListNumbers, PhMagnifyingGlass, PhMicrophone, PhMinus, PhMoon, PhPaperPlaneTilt, PhPause, PhPencil, PhPlay, PhPlugsConnected, PhPlus, PhPrinter, PhQuestion, PhRobot, PhSelectionAll, PhShare, PhShareNetwork, PhSidebar, PhSignIn, PhSliders, PhSparkle, PhSpinner, PhSquaresFour, PhStar, PhStop, PhTag, PhTranslate, PhTrash, PhTrayArrowDown, PhTreeStructure, PhUpload, PhUser, PhWarning, PhWaveform, PhWrench, PhX, PhXCircle
+  PhArrowCounterClockwise, PhActivity, PhAlarm, PhArrowClockwise, PhArrowLineDown, PhArrowLineUp, PhArrowSquareOut, PhArrowsClockwise, PhArrowsOut, PhBell, PhCalendar, PhBellSlash, PhBookOpen, PhBookmark, PhBracketsCurly, PhBug, PhCaretDoubleLeft, PhCaretDoubleRight, PhCaretDown, PhCaretLeft, PhCaretRight, PhCaretUp, PhChartLine, PhChartPolar, PhChats, PhCheck, PhCheckCircle, PhCircle, PhClock, PhCode, PhCopy, PhCornersIn, PhCornersOut, PhCrosshair, PhCube, PhCursorClick, PhDatabase, PhDot, PhDotsThree, PhDownload, PhEnvelope, PhEye, PhEyeClosed, PhFile, PhFileAudio, PhFileCode, PhFileDoc, PhFilePdf, PhFileText, PhFileTxt, PhFileXls, PhFileZip, PhFiles, PhFolderOpen, PhFloppyDisk, PhGear, PhGitBranch, PhGithubLogo, PhGraph, PhHourglassHigh, PhHouse, PhImage, PhImages, PhInfo, PhKeyboard, PhLayout, PhLightning, PhLink, PhLinkBreak, PhList, PhListNumbers, PhMagnifyingGlass, PhMicrophone, PhMinus, PhMoon, PhPaperPlaneTilt, PhPause, PhPencil, PhPlay, PhPlugsConnected, PhPlus, PhPrinter, PhQuestion, PhRobot, PhSelectionAll, PhShare, PhShareNetwork, PhSidebar, PhSignIn, PhSliders, PhSparkle, PhSpinner, PhSquaresFour, PhStar, PhStop, PhSun, PhTag, PhTranslate, PhTrash, PhTrayArrowDown, PhTreeStructure, PhUpload, PhUser, PhWarning, PhWaveform, PhWrench, PhX, PhXCircle
 } from '@phosphor-icons/vue'
 
 // Keep presentation props and names already used by desktop components.
@@ -28,6 +28,7 @@ export const Acoustic = /* @__PURE__ */ createIcon('Acoustic', PhWaveform)
 export const Add = /* @__PURE__ */ createIcon('Add', PhPlus)
 export const AddItem = /* @__PURE__ */ createIcon('AddItem', PhPlus)
 export const AddOne = /* @__PURE__ */ createIcon('AddOne', PhPlus)
+export const Aiming = /* @__PURE__ */ createIcon('Aiming', PhCrosshair)
 export const AlarmClock = /* @__PURE__ */ createIcon('AlarmClock', PhAlarm)
 export const Api = /* @__PURE__ */ createIcon('Api', PhBracketsCurly)
 export const ApplicationMenu = /* @__PURE__ */ createIcon('ApplicationMenu', PhList)
@@ -142,6 +143,7 @@ export const Send = /* @__PURE__ */ createIcon('Send', PhPaperPlaneTilt)
 export const Setting = /* @__PURE__ */ createIcon('Setting', PhGear)
 export const Share = /* @__PURE__ */ createIcon('Share', PhShare)
 export const Star = /* @__PURE__ */ createIcon('Star', PhStar)
+export const Sun = /* @__PURE__ */ createIcon('Sun', PhSun)
 export const TableFile = /* @__PURE__ */ createIcon('TableFile', PhFile)
 export const Tag = /* @__PURE__ */ createIcon('Tag', PhTag)
 export const TagOne = /* @__PURE__ */ createIcon('TagOne', PhTag)

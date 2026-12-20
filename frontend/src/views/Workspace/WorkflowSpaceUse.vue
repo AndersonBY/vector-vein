@@ -3,7 +3,7 @@ import { onBeforeMount, onBeforeUnmount, ref, reactive } from "vue"
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from "vue-router"
 import { Modal, message } from 'ant-design-vue'
-import { Down } from '@/icons'
+import { Down, Edit, AlarmClock, Delete, DocDetail } from '@/icons'
 import { useUserWorkflowsStore } from "@/stores/userWorkflows"
 import ImageCarousel from "@/components/ImageCarousel.vue"
 import WorkflowRunRecordsDrawer from "@/components/workspace/WorkflowRunRecordsDrawer.vue"
@@ -108,7 +108,7 @@ const deleteWorkflow = async () => {
 }
 
 const openEditor = async () => {
-  await router.push({ name: 'WorkflowEditor', params: { workflowId: workflowId } })
+  await router.push({ name: 'WorkflowEditor', params: { workflowId } })
 }
 
 const openScheduleManager = async () => {
@@ -117,91 +117,246 @@ const openScheduleManager = async () => {
 </script>
 
 <template>
-  <div class="space-container" v-if="loading">
-    <a-skeleton active />
+  <div class="workflow-use-page" v-if="loading">
+    <a-skeleton active :paragraph="{ rows: 6 }" />
   </div>
-  <div class="space-container" v-else>
-    <a-typography-title>
-      {{ currentWorkflow.title }}
-    </a-typography-title>
-    <a-flex justify="space-between" align="flex-end" wrap="wrap" gap="small">
-      <a-flex vertical gap="small">
-        <a-flex wrap="wrap" gap="small">
-          <a-typography-text type="secondary">
+
+  <div class="workflow-use-page" v-else>
+    <header class="workflow-use-header">
+      <div class="workflow-use-identity">
+        <div class="workflow-title-row">
+          <h1 class="workflow-use-title">{{ currentWorkflow.title }}</h1>
+          <a-tooltip :title="t('workspace.workflowSpace.version_tip')">
+            <span class="version-pill vv-mono">v{{ currentWorkflow.version }}</span>
+          </a-tooltip>
+        </div>
+
+        <div class="workflow-meta-row">
+          <span class="meta-text vv-tabular">
             {{ t('workspace.workflowSpace.update_time', { time: formatTime(currentWorkflow.update_time) }) }}
-            <a-tooltip :title="t('workspace.workflowSpace.version_tip')">
-              <a-tag :bordered="false">
-                v{{ currentWorkflow.version }}
-              </a-tag>
-            </a-tooltip>
-          </a-typography-text>
-          <a-divider type="vertical" />
-          <a-typography-link @click="briefModalOpen = true">
-            {{ t('workspace.workflowSpace.brief') }}
-            <a-modal :open="briefModalOpen" :title="t('workspace.workflowSpace.brief')" :width="briefModalWidth"
-              :footer="null" class="introduction-modal" @cancel="briefModalOpen = false">
-              <ImageCarousel :images="currentWorkflow.images" />
-              <TextOutput :text="currentWorkflow.brief" :showCopy="false" />
-            </a-modal>
-          </a-typography-link>
+          </span>
+          <span class="meta-dot" aria-hidden="true" />
+          <button type="button" class="meta-link-btn" @click="briefModalOpen = true">
+            <DocDetail :size="14" />
+            <span>{{ t('workspace.workflowSpace.brief') }}</span>
+          </button>
+          <span class="meta-dot" aria-hidden="true" />
           <RelatedWorkflowsModal :workflowId="workflowId" />
-        </a-flex>
-        <a-flex v-if="currentWorkflow.tags.length > 0" gap="small" align="center">
-          <a-typography-text type="secondary">
-            {{ t('common.tags') }}:
-          </a-typography-text>
-          <a-tag :color="tag.color" v-for="(tag, index) in currentWorkflow.tags" :key="index">
-            {{ tag.title }}
-          </a-tag>
-        </a-flex>
-        <a-flex v-if="llmModels.size > 0" gap="small" align="center">
-          <a-typography-text type="secondary">
-            {{ t('common.model') }}:
-          </a-typography-text>
-          <ModelProviderTag :modelProvider="provider" v-for="provider in llmModels" />
-        </a-flex>
-      </a-flex>
-      <a-space>
+        </div>
+
+        <div v-if="(currentWorkflow.tags && currentWorkflow.tags.length > 0) || llmModels.size > 0" class="workflow-badges-row">
+          <div v-if="currentWorkflow.tags && currentWorkflow.tags.length > 0" class="badge-group">
+            <span class="badge-label">{{ t('common.tags') }}</span>
+            <a-tag
+              v-for="(tag, index) in currentWorkflow.tags"
+              :key="index"
+              :color="tag.color"
+              :bordered="false"
+              class="meta-tag"
+            >
+              {{ tag.title }}
+            </a-tag>
+          </div>
+
+          <div v-if="llmModels.size > 0" class="badge-group">
+            <span class="badge-label">{{ t('common.model') }}</span>
+            <ModelProviderTag v-for="provider in llmModels" :key="provider" :modelProvider="provider" />
+          </div>
+        </div>
+      </div>
+
+      <div class="workflow-use-actions">
         <WorkflowRunRecordsDrawer :workflowId="workflowId" @open-record="setWorkflowRecord" />
-        <a-dropdown>
+
+        <a-button @click="openEditor">
+          <Edit :size="14" />
+          <span>{{ t('workspace.workflowSpace.edit') }}</span>
+        </a-button>
+
+        <a-dropdown placement="bottomRight">
           <template #overlay>
             <a-menu>
-              <a-menu-item key="edit" @click="openEditor">
-                {{ t('workspace.workflowSpace.edit') }}
-              </a-menu-item>
-              <APIAccessButton :workflow-data="savedWorkflow" appearance-type="menuItem"
-                :key="`APIAccessButton-${saveTime}`" />
-              <AgentInvokeDataEdit :workflow-data="savedWorkflow" type="menuItem"
-                :key="`AgentInvokeDataEdit-${saveTime}`" />
+              <APIAccessButton
+                :workflow-data="savedWorkflow"
+                appearance-type="menuItem"
+                :key="`APIAccessButton-${saveTime}`"
+              />
+              <AgentInvokeDataEdit
+                :workflow-data="savedWorkflow"
+                type="menuItem"
+                :key="`AgentInvokeDataEdit-${saveTime}`"
+              />
               <a-menu-item v-if="scheduleFeatureEnabled" key="schedule" @click="openScheduleManager">
+                <AlarmClock :size="14" />
                 {{ t('workspace.workflowSpace.manage_schedule') }}
               </a-menu-item>
-              <a-divider style="margin: 8px 0;" />
+              <a-menu-divider />
               <a-menu-item key="delete" @click="deleteWorkflow">
                 <a-typography-text type="danger">
+                  <Delete :size="14" />
                   {{ t('workspace.workflowSpace.move_to_trash') }}
                 </a-typography-text>
               </a-menu-item>
             </a-menu>
           </template>
           <a-button>
-            {{ t('workspace.workflowSpace.more_actions') }}
-            <Down />
+            <span>{{ t('workspace.workflowSpace.more_actions') }}</span>
+            <Down :size="14" />
           </a-button>
         </a-dropdown>
-      </a-space>
-    </a-flex>
-    <a-divider />
-    <WorkflowUse ref="workflowUseRef" :workflow="currentWorkflow" :isTemplate="false" />
+      </div>
+    </header>
+
+    <div class="workflow-use-body">
+      <WorkflowUse ref="workflowUseRef" :workflow="currentWorkflow" :isTemplate="false" />
+    </div>
+
+    <a-modal
+      v-model:open="briefModalOpen"
+      :title="t('workspace.workflowSpace.brief')"
+      :width="briefModalWidth"
+      :footer="null"
+      class="introduction-modal"
+    >
+      <ImageCarousel v-if="currentWorkflow.images && currentWorkflow.images.length" :images="currentWorkflow.images" />
+      <TextOutput :text="currentWorkflow.brief" :showCopy="false" />
+    </a-modal>
   </div>
 </template>
 
 <style scoped>
-.space-container {
-  height: 100%;
+.workflow-use-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: calc(100vh - var(--vv-header-height, 56px) - 64px);
 }
 
-.main-use-container {
-  padding-bottom: 60px;
+.workflow-use-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--vv-border);
+}
+
+.workflow-use-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.workflow-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.workflow-use-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--vv-text);
+  overflow-wrap: anywhere;
+}
+
+.version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-subtle);
+  border: 1px solid var(--vv-border);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--vv-text-secondary);
+}
+
+.workflow-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--vv-text-secondary);
+}
+
+.meta-text {
+  color: var(--vv-text-secondary);
+}
+
+.meta-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--vv-border-strong);
+}
+
+.meta-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border: none;
+  border-radius: var(--vv-radius-xs);
+  background: transparent;
+  color: var(--vv-accent-strong);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meta-link-btn:hover {
+    background: var(--vv-accent-soft);
+    color: var(--vv-accent);
+  }
+}
+
+.workflow-badges-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 2px;
+}
+
+.badge-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.badge-label {
+  font-size: 12px;
+  color: var(--vv-text-tertiary);
+}
+
+.meta-tag {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.workflow-use-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.workflow-use-body {
+  min-width: 0;
 }
 </style>

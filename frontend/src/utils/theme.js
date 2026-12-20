@@ -1,38 +1,52 @@
 /**
- * @Author: Bi Ying
- * @Date:   2024-07-13 13:51:30
- * @Last Modified by:   Bi Ying
- * @Last Modified time: 2024-07-13 13:59:46
+ * Theme synchronization for document root, portaled overlays, and Markdown styles.
  */
 
+function syncDocumentTheme(theme) {
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return
+  }
+  const normalized = theme === 'dark' ? 'dark' : 'default'
+  const root = document.documentElement
+  root.dataset.theme = normalized
+  root.classList.toggle('theme-dark', normalized === 'dark')
+  root.classList.toggle('theme-default', normalized !== 'dark')
+  root.style.colorScheme = normalized === 'dark' ? 'dark' : 'light'
+}
+
 export function setTheme(theme) {
-  loadMarkdownThemeCSS(theme);
+  syncDocumentTheme(theme)
+  loadMarkdownThemeCSS(theme)
 }
 
 async function loadMarkdownThemeCSS(theme) {
-  const existingStyles = document.querySelectorAll('style[data-theme-markdown-style]');
-  existingStyles.forEach(style => style.remove());
+  if (typeof document === 'undefined' || !document.head) {
+    return
+  }
+  const existingStyles = document.querySelectorAll('style[data-theme-markdown-style]')
+  existingStyles.forEach((style) => style.remove())
 
   try {
     if (theme === 'dark') {
-      const darkCSS = await import('github-markdown-css/github-markdown-dark.css?inline');
-      injectCSS(darkCSS.default, 'dark');
+      const darkCSS = await import('github-markdown-css/github-markdown-dark.css?inline')
+      injectCSS(darkCSS.default, 'dark')
     } else {
-      const lightCSS = await import('github-markdown-css/github-markdown-light.css?inline');
-      injectCSS(lightCSS.default, 'light');
+      const lightCSS = await import('github-markdown-css/github-markdown-light.css?inline')
+      injectCSS(lightCSS.default, 'light')
     }
   } catch (error) {
-    console.error('Failed to load theme CSS:', error);
+    console.error('Failed to load theme CSS:', error)
   }
 }
 
 function injectCSS(cssContent, theme) {
-  const style = document.createElement('style');
-  style.textContent = cssContent;
-  style.setAttribute('data-theme-markdown-style', theme);
-  document.head.appendChild(style);
+  const style = document.createElement('style')
+  style.textContent = cssContent
+  style.setAttribute('data-theme-markdown-style', theme)
+  document.head.appendChild(style)
 }
 
 export function initTheme(theme) {
-  loadMarkdownThemeCSS(theme);
+  syncDocumentTheme(theme)
+  loadMarkdownThemeCSS(theme)
 }

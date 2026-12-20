@@ -189,75 +189,643 @@ onBeforeUnmount(() => { alive = false; generation++; previewGeneration++; search
 
 <template>
   <main class="kb-detail">
-    <header class="kb-header">
-      <a-breadcrumb>
-        <a-breadcrumb-item><router-link :to="{ name: 'DataSpaceMain', query: { tab: 'knowledge-bases' } }">{{ t('knowledgeBase.title') }}</router-link></a-breadcrumb-item>
-        <a-breadcrumb-item><span class="kb-name" :title="base?.name">{{ base?.name || t('knowledgeBase.title') }}</span></a-breadcrumb-item>
-      </a-breadcrumb>
-      <a-space class="kb-header-actions">
-        <IconButton :text="t('knowledgeBase.refresh')" :loading="loading" @click="load()"><template #icon><Refresh /></template></IconButton>
-        <IconButton :text="t('knowledgeBase.reindex_all')" :disabled="busy || !base" @click="reindex()"><template #icon><Redo /></template></IconButton>
-      </a-space>
-    </header>
-    <div v-if="base" class="kb-meta">
-      <span v-if="base.description">{{ base.description }}</span>
-      <span>{{ base.embedding_provider }} / {{ base.embedding_model }}</span>
-      <span>{{ t('knowledgeBase.document_count', { count: base.document_count || 0 }) }}</span>
+    <div class="kb-detail-inner">
+      <header class="kb-header">
+        <a-breadcrumb>
+          <a-breadcrumb-item>
+            <router-link :to="{ name: 'DataSpaceMain', query: { tab: 'knowledge-bases' } }">{{ t('knowledgeBase.title') }}</router-link>
+          </a-breadcrumb-item>
+          <a-breadcrumb-item>
+            <span class="kb-name" :title="base?.name">{{ base?.name || t('knowledgeBase.title') }}</span>
+          </a-breadcrumb-item>
+        </a-breadcrumb>
+        <a-space class="kb-header-actions" :size="6">
+          <IconButton :text="t('knowledgeBase.refresh')" type="default" :loading="loading" @click="load()">
+            <template #icon><Refresh :size="15" /></template>
+          </IconButton>
+          <IconButton :text="t('knowledgeBase.reindex_all')" type="default" :disabled="busy || !base" @click="reindex()">
+            <template #icon><Redo :size="15" /></template>
+          </IconButton>
+        </a-space>
+      </header>
+
+      <div v-if="base" class="kb-meta">
+        <span v-if="base.description" class="kb-meta-desc">{{ base.description }}</span>
+        <span class="kb-meta-pill vv-mono">{{ base.embedding_provider }} / {{ base.embedding_model }}</span>
+        <span class="kb-meta-pill vv-tabular">{{ t('knowledgeBase.document_count', { count: base.document_count || 0 }) }}</span>
+      </div>
+
+      <a-alert
+        v-if="failed"
+        type="warning"
+        show-icon
+        class="kb-alert"
+        :message="t(loadCode === 'not_found' ? 'knowledgeBase.not_found' : 'knowledgeBase.load_failed')"
+      >
+        <template #action>
+          <IconButton :text="t('knowledgeBase.retry')" @click="load()">
+            <template #icon><Refresh /></template>
+          </IconButton>
+        </template>
+      </a-alert>
+
+      <div v-if="base" class="kb-layout vv-surface-card">
+        <aside class="folders custom-scrollbar">
+          <h2 class="pane-heading">{{ t('knowledgeBase.folders') }}</h2>
+          <a-tree
+            :tree-data="tree"
+            :field-names="{ key: 'id', title: 'name', children: 'children' }"
+            :selected-keys="[parentId || '__root__']"
+            default-expand-all
+            @select="keys => keys.length && navigate(keys[0])"
+          />
+        </aside>
+
+        <section class="files">
+          <div class="files-header">
+            <a-breadcrumb class="folder-breadcrumbs">
+              <a-breadcrumb-item>
+                <a-button type="link" size="small" class="crumb-btn" @click="navigate(null)">{{ t('knowledgeBase.root') }}</a-button>
+              </a-breadcrumb-item>
+              <a-breadcrumb-item v-for="crumb in breadcrumbs" :key="crumb.id">
+                <a-button type="link" size="small" class="crumb-btn" @click="navigate(crumb.id)">{{ crumb.name }}</a-button>
+              </a-breadcrumb-item>
+            </a-breadcrumb>
+
+            <a-flex wrap="wrap" gap="small" class="file-toolbar">
+              <IconButton :text="t('knowledgeBase.import_files')" type="default" size="small" :loading="picking || busy" @click="importNative(false)">
+                <template #icon><Upload :size="15" /></template>
+              </IconButton>
+              <IconButton :text="t('knowledgeBase.import_folder')" type="default" size="small" :disabled="picking || busy" @click="importNative(true)">
+                <template #icon><FolderOpen :size="15" /></template>
+              </IconButton>
+              <IconButton :text="t('knowledgeBase.create_folder')" type="default" size="small" :disabled="busy" @click="edit('create_folder')">
+                <template #icon><Add :size="15" /></template>
+              </IconButton>
+            </a-flex>
+          </div>
+
+          <a-alert
+            v-if="skipped.length"
+            type="warning"
+            show-icon
+            closable
+            class="kb-alert"
+            :message="t('knowledgeBase.import_skipped', { count: skipped.length })"
+            @close="skipped = []"
+          >
+            <template #description>
+              <ul class="skipped-list">
+                <li v-for="(entry, index) in skipped" :key="index">
+                  {{ entry.name }} — {{ t(['unsupported_type', 'file_too_large', 'unsafe_path', 'file_missing'].includes(entry.error_code) ? 'knowledgeBase.' + entry.error_code : 'knowledgeBase.import_failed') }}
+                </li>
+              </ul>
+            </template>
+          </a-alert>
+
+          <a-input-search
+            v-model:value="query"
+            allow-clear
+            class="files-search"
+            :placeholder="t('knowledgeBase.find_files')"
+            :aria-label="t('knowledgeBase.find_files')"
+            @search="page = 1; load()"
+          />
+
+          <a-table
+            :columns="columns"
+            :data-source="items"
+            :loading="loading"
+            row-key="id"
+            size="middle"
+            :scroll="{ x: 560 }"
+            :pagination="{ current: page, pageSize: 50, total, showSizeChanger: false, hideOnSinglePage: true }"
+            @change="pagination => { page = pagination.current; load() }"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'name'">
+                <a-button type="link" class="file-link" @click="openPreview(record)">
+                  <FolderOpen v-if="record.kind === 'folder'" :size="14" class="folder-row-icon" />
+                  <span>{{ record.name }}</span>
+                </a-button>
+                <small v-if="query" class="file-subpath vv-mono">{{ record.path }}</small>
+              </template>
+              <template v-else-if="column.key === 'status'">
+                <div class="status-cell">
+                  <a-tag v-if="record.kind === 'file'" :color="statusColor(record.status)" :bordered="false" class="status-tag">
+                    {{ t('knowledgeBase.status_' + record.status) }}
+                  </a-tag>
+                  <IconButton
+                    :text="t('knowledgeBase.retry')"
+                    v-if="record.status === 'failed' || record.status === 'unindexed'"
+                    type="link"
+                    size="small"
+                    :disabled="busy"
+                    @click="reindex(record)"
+                  >
+                    <template #icon><Redo :size="14" /></template>
+                  </IconButton>
+                </div>
+                <p v-if="record.status === 'failed'" class="file-error">
+                  {{ t(indexingErrorKey(record.error_code)) }}
+                  <router-link v-if="canConfigureEmbedding(record.error_code)" :to="{ name: 'settings', query: { section: 'embedding_models' } }">
+                    {{ t('settings.embedding_models') }}
+                  </router-link>
+                </p>
+              </template>
+              <template v-else-if="column.key === 'byte_size'">
+                <span class="vv-tabular size-cell">
+                  {{ record.kind === 'folder' ? '—' : t('knowledgeBase.bytes', { count: record.byte_size || 0 }) }}
+                </span>
+              </template>
+              <template v-else-if="column.key === 'actions'">
+                <a-dropdown :disabled="busy" placement="bottomRight">
+                  <IconButton :text="t('knowledgeBase.actions')" size="small">
+                    <template #icon><More :size="15" /></template>
+                  </IconButton>
+                  <template #overlay>
+                    <a-menu>
+                      <a-menu-item @click="edit('rename', record)">{{ t('knowledgeBase.rename') }}</a-menu-item>
+                      <a-menu-item @click="edit('move', record)">{{ t('knowledgeBase.move') }}</a-menu-item>
+                      <a-menu-item @click="reindex(record)">{{ t('knowledgeBase.reindex') }}</a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item danger @click="remove(record)">{{ t('knowledgeBase.delete') }}</a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
+              </template>
+            </template>
+          </a-table>
+        </section>
+
+        <aside class="right-pane">
+          <a-tabs v-model:activeKey="rightTab" size="small">
+            <a-tab-pane key="preview" :tab="t('knowledgeBase.preview')">
+              <a-spin :spinning="previewLoading">
+                <template v-if="preview">
+                  <div class="preview-header">
+                    <h2 class="preview-title">{{ preview.item.name }}</h2>
+                    <p class="source-path vv-mono">{{ preview.item.path }}</p>
+                  </div>
+                  <a-alert v-if="previewFailed" type="warning" class="kb-alert" :message="t('knowledgeBase.preview_failed')">
+                    <template #action>
+                      <IconButton :text="t('knowledgeBase.retry')" @click="openPreview(preview.item)">
+                        <template #icon><Refresh /></template>
+                      </IconButton>
+                    </template>
+                  </a-alert>
+                  <a-alert
+                    v-if="preview.item.status === 'failed'"
+                    type="warning"
+                    show-icon
+                    class="kb-alert"
+                    :message="t(indexingErrorKey(preview.item.error_code))"
+                  >
+                    <template #action>
+                      <router-link v-if="canConfigureEmbedding(preview.item.error_code)" :to="{ name: 'settings', query: { section: 'embedding_models' } }">
+                        {{ t('settings.embedding_models') }}
+                      </router-link>
+                    </template>
+                  </a-alert>
+                  <a-tabs v-model:activeKey="previewTab" size="small">
+                    <a-tab-pane key="text" :tab="t('knowledgeBase.text')">
+                      <a-alert v-if="preview.truncated" type="info" class="kb-alert" :message="t('knowledgeBase.truncated')" />
+                      <pre v-if="preview.text" class="source-text custom-scrollbar">{{ preview.text }}</pre>
+                      <a-empty v-else-if="!previewLoading && !previewFailed" :description="t('knowledgeBase.no_text')" />
+                    </a-tab-pane>
+                    <a-tab-pane key="info" :tab="t('knowledgeBase.info')">
+                      <a-descriptions :column="1" size="small" class="info-descriptions">
+                        <a-descriptions-item :label="t('knowledgeBase.status')">
+                          {{ t('knowledgeBase.status_' + preview.item.status) }}
+                        </a-descriptions-item>
+                        <a-descriptions-item :label="t('knowledgeBase.chunks')">
+                          <span class="vv-tabular">{{ preview.item.chunk_count || 0 }}</span>
+                        </a-descriptions-item>
+                        <a-descriptions-item :label="t('knowledgeBase.updated')">
+                          <span class="vv-tabular">{{ preview.item.updated_at }}</span>
+                        </a-descriptions-item>
+                      </a-descriptions>
+                      <div class="info-actions">
+                        <IconButton :text="t('knowledgeBase.open_original')" type="default" @click="openOriginal">
+                          <template #icon><OpenExternal :size="15" /></template>
+                        </IconButton>
+                        <IconButton :text="t('knowledgeBase.reindex')" type="default" :disabled="busy" @click="reindex(preview.item)">
+                          <template #icon><Redo :size="15" /></template>
+                        </IconButton>
+                      </div>
+                    </a-tab-pane>
+                  </a-tabs>
+                </template>
+                <a-empty v-else :description="t('knowledgeBase.select_file')" class="pane-empty" />
+              </a-spin>
+            </a-tab-pane>
+
+            <a-tab-pane key="search" :tab="t('knowledgeBase.search')">
+              <p class="search-scope-hint">{{ t('knowledgeBase.search_scope') }}</p>
+              <a-select
+                v-model:value="searchMode"
+                :aria-label="t('knowledgeBase.search_mode')"
+                class="search-mode-select"
+                :options="['hybrid', 'keyword', 'semantic'].map(mode => ({ value: mode, label: t('knowledgeBase.' + mode) }))"
+              />
+              <a-input-search
+                v-model:value="searchQuery"
+                :loading="searchLoading"
+                class="search-query-input"
+                :placeholder="t('knowledgeBase.search_hint')"
+                :aria-label="t('knowledgeBase.search_hint')"
+                @search="search"
+              />
+              <a-alert
+                v-if="searchFailed"
+                type="warning"
+                class="kb-alert"
+                :message="t(searchErrorCode === 'invalid_query' ? 'knowledgeBase.invalid_query' : 'knowledgeBase.search_failed')"
+              >
+                <template #action>
+                  <IconButton :text="t('knowledgeBase.retry')" @click="search">
+                    <template #icon><Refresh /></template>
+                  </IconButton>
+                </template>
+              </a-alert>
+              <a-alert
+                v-if="warnings.some(warning => warning.error_code !== 'rerank_unavailable')"
+                type="warning"
+                class="kb-alert"
+                :message="t(warnings.some(warning => warning.error_code === 'index_incomplete') ? 'knowledgeBase.index_incomplete' : 'knowledgeBase.search_warning')"
+              />
+              <a-alert
+                v-if="warnings.some(warning => warning.error_code === 'rerank_unavailable')"
+                type="warning"
+                show-icon
+                class="kb-alert"
+                :message="t('knowledgeBase.rerank_unavailable')"
+              >
+                <template #action>
+                  <router-link :to="{ name: 'settings', query: { section: 'rerank_models' } }">
+                    {{ t('settings.rerank_models') }}
+                  </router-link>
+                </template>
+              </a-alert>
+              <a-spin :spinning="searchLoading">
+                <a-list v-if="results.length" :data-source="results" class="search-results-list">
+                  <template #renderItem="{ item }">
+                    <a-list-item class="search-result-item">
+                      <article>
+                        <a-button
+                          type="link"
+                          class="file-link"
+                          @click="openPreview({ id: item.document_id, name: item.document_name, path: item.path, kind: 'file' })"
+                        >
+                          {{ item.document_name }}
+                        </a-button>
+                        <p class="source-path vv-mono">{{ item.path }}</p>
+                        <pre class="source-text search-snippet custom-scrollbar">{{ item.text }}</pre>
+                      </article>
+                    </a-list-item>
+                  </template>
+                </a-list>
+                <a-empty v-if="searched && !searchLoading && !searchFailed && !results.length" :description="t('knowledgeBase.no_results')" class="pane-empty" />
+              </a-spin>
+            </a-tab-pane>
+          </a-tabs>
+        </aside>
+      </div>
     </div>
-    <a-alert v-if="failed" type="warning" show-icon :message="t(loadCode === 'not_found' ? 'knowledgeBase.not_found' : 'knowledgeBase.load_failed')"><template #action><IconButton :text="t('knowledgeBase.retry')" @click="load()"><template #icon><Refresh /></template></IconButton></template></a-alert>
-    <div v-if="base" class="kb-layout">
-      <aside class="folders"><h2>{{ t('knowledgeBase.folders') }}</h2><a-tree :tree-data="tree" :field-names="{ key: 'id', title: 'name', children: 'children' }" :selected-keys="[parentId || '__root__']" default-expand-all @select="keys => keys.length && navigate(keys[0])" /></aside>
-      <section class="files">
-        <a-breadcrumb><a-breadcrumb-item><a-button type="link" size="small" @click="navigate(null)">{{ t('knowledgeBase.root') }}</a-button></a-breadcrumb-item><a-breadcrumb-item v-for="crumb in breadcrumbs" :key="crumb.id"><a-button type="link" size="small" @click="navigate(crumb.id)">{{ crumb.name }}</a-button></a-breadcrumb-item></a-breadcrumb>
-        <a-flex wrap="wrap" gap="small" class="file-toolbar"><IconButton :text="t('knowledgeBase.import_files')" type="text" :loading="picking || busy" @click="importNative(false)"><template #icon><Upload /></template></IconButton><IconButton :text="t('knowledgeBase.import_folder')" :disabled="picking || busy" @click="importNative(true)"><template #icon><FolderOpen /></template></IconButton><IconButton :text="t('knowledgeBase.create_folder')" :disabled="busy" @click="edit('create_folder')"><template #icon><Add /></template></IconButton></a-flex>
-        <a-alert v-if="skipped.length" type="warning" show-icon closable :message="t('knowledgeBase.import_skipped', { count: skipped.length })" @close="skipped = []"><template #description><ul><li v-for="(entry, index) in skipped" :key="index">{{ entry.name }} — {{ t(['unsupported_type', 'file_too_large', 'unsafe_path', 'file_missing'].includes(entry.error_code) ? 'knowledgeBase.' + entry.error_code : 'knowledgeBase.import_failed') }}</li></ul></template></a-alert>
-        <a-input-search v-model:value="query" allow-clear :placeholder="t('knowledgeBase.find_files')" :aria-label="t('knowledgeBase.find_files')" @search="page = 1; load()" />
-        <a-table :columns="columns" :data-source="items" :loading="loading" row-key="id" size="middle" :scroll="{ x: 560 }" :pagination="{ current: page, pageSize: 50, total, showSizeChanger: false, hideOnSinglePage: true }" @change="pagination => { page = pagination.current; load() }">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'"><a-button type="link" class="file-link" @click="openPreview(record)">{{ record.kind === 'folder' ? '▸ ' : '' }}{{ record.name }}</a-button><small v-if="query">{{ record.path }}</small></template>
-            <template v-else-if="column.key === 'status'"><a-tag v-if="record.kind === 'file'" :color="statusColor(record.status)">{{ t('knowledgeBase.status_' + record.status) }}</a-tag><p v-if="record.status === 'failed'" class="file-error">{{ t(indexingErrorKey(record.error_code)) }} <router-link v-if="canConfigureEmbedding(record.error_code)" :to="{ name: 'settings', query: { section: 'embedding_models' } }">{{ t('settings.embedding_models') }}</router-link></p><IconButton :text="t('knowledgeBase.retry')" v-if="record.status === 'failed' || record.status === 'unindexed'" type="link" size="small" :disabled="busy" @click="reindex(record)"><template #icon><Redo /></template></IconButton></template>
-            <template v-else-if="column.key === 'byte_size'">{{ record.kind === 'folder' ? '—' : t('knowledgeBase.bytes', { count: record.byte_size || 0 }) }}</template>
-            <template v-else-if="column.key === 'actions'"><a-dropdown :disabled="busy"><IconButton :text="t('knowledgeBase.actions')" size="small"><template #icon><More /></template></IconButton><template #overlay><a-menu><a-menu-item @click="edit('rename', record)">{{ t('knowledgeBase.rename') }}</a-menu-item><a-menu-item @click="edit('move', record)">{{ t('knowledgeBase.move') }}</a-menu-item><a-menu-item @click="reindex(record)">{{ t('knowledgeBase.reindex') }}</a-menu-item><a-menu-divider /><a-menu-item danger @click="remove(record)">{{ t('knowledgeBase.delete') }}</a-menu-item></a-menu></template></a-dropdown></template>
-          </template>
-        </a-table>
-      </section>
-      <aside class="right-pane">
-        <a-tabs v-model:activeKey="rightTab">
-          <a-tab-pane key="preview" :tab="t('knowledgeBase.preview')">
-            <a-spin :spinning="previewLoading">
-              <template v-if="preview"><h2>{{ preview.item.name }}</h2><p class="source-path">{{ preview.item.path }}</p><a-alert v-if="previewFailed" type="warning" :message="t('knowledgeBase.preview_failed')"><template #action><IconButton :text="t('knowledgeBase.retry')" @click="openPreview(preview.item)"><template #icon><Refresh /></template></IconButton></template></a-alert><a-alert v-if="preview.item.status === 'failed'" type="warning" show-icon :message="t(indexingErrorKey(preview.item.error_code))"><template #action><router-link v-if="canConfigureEmbedding(preview.item.error_code)" :to="{ name: 'settings', query: { section: 'embedding_models' } }">{{ t('settings.embedding_models') }}</router-link></template></a-alert><a-tabs v-model:activeKey="previewTab"><a-tab-pane key="text" :tab="t('knowledgeBase.text')"><a-alert v-if="preview.truncated" type="info" :message="t('knowledgeBase.truncated')" /><pre v-if="preview.text" class="source-text">{{ preview.text }}</pre><a-empty v-else-if="!previewLoading && !previewFailed" :description="t('knowledgeBase.no_text')" /></a-tab-pane><a-tab-pane key="info" :tab="t('knowledgeBase.info')"><a-descriptions :column="1" size="small"><a-descriptions-item :label="t('knowledgeBase.status')">{{ t('knowledgeBase.status_' + preview.item.status) }}</a-descriptions-item><a-descriptions-item :label="t('knowledgeBase.chunks')">{{ preview.item.chunk_count || 0 }}</a-descriptions-item><a-descriptions-item :label="t('knowledgeBase.updated')">{{ preview.item.updated_at }}</a-descriptions-item></a-descriptions><IconButton :text="t('knowledgeBase.open_original')" @click="openOriginal"><template #icon><OpenExternal /></template></IconButton><IconButton :text="t('knowledgeBase.reindex')" :disabled="busy" @click="reindex(preview.item)"><template #icon><Redo /></template></IconButton></a-tab-pane></a-tabs></template>
-              <a-empty v-else :description="t('knowledgeBase.select_file')" />
-            </a-spin>
-          </a-tab-pane>
-          <a-tab-pane key="search" :tab="t('knowledgeBase.search')">
-            <p>{{ t('knowledgeBase.search_scope') }}</p><a-select v-model:value="searchMode" :aria-label="t('knowledgeBase.search_mode')" style="width: 100%; margin-bottom: 12px" :options="['hybrid', 'keyword', 'semantic'].map(mode => ({ value: mode, label: t('knowledgeBase.' + mode) }))" /><a-input-search v-model:value="searchQuery" :loading="searchLoading" :placeholder="t('knowledgeBase.search_hint')" :aria-label="t('knowledgeBase.search_hint')" @search="search" />
-            <a-alert v-if="searchFailed" type="warning" :message="t(searchErrorCode === 'invalid_query' ? 'knowledgeBase.invalid_query' : 'knowledgeBase.search_failed')"><template #action><IconButton :text="t('knowledgeBase.retry')" @click="search"><template #icon><Refresh /></template></IconButton></template></a-alert><a-alert v-if="warnings.some(warning => warning.error_code !== 'rerank_unavailable')" type="warning" :message="t(warnings.some(warning => warning.error_code === 'index_incomplete') ? 'knowledgeBase.index_incomplete' : 'knowledgeBase.search_warning')" /><a-alert v-if="warnings.some(warning => warning.error_code === 'rerank_unavailable')" type="warning" show-icon :message="t('knowledgeBase.rerank_unavailable')"><template #action><router-link :to="{ name: 'settings', query: { section: 'rerank_models' } }">{{ t('settings.rerank_models') }}</router-link></template></a-alert>
-            <a-spin :spinning="searchLoading"><a-list v-if="results.length" :data-source="results"><template #renderItem="{ item }"><a-list-item><article><a-button type="link" class="file-link" @click="openPreview({ id: item.document_id, name: item.document_name, path: item.path, kind: 'file' })">{{ item.document_name }}</a-button><p class="source-path">{{ item.path }}</p><pre class="source-text">{{ item.text }}</pre></article></a-list-item></template></a-list><a-empty v-if="searched && !searchLoading && !searchFailed && !results.length" :description="t('knowledgeBase.no_results')" /></a-spin>
-          </a-tab-pane>
-        </a-tabs>
-      </aside>
-    </div>
-    <a-modal ok-type="default" :open="Boolean(dialog)" :title="t('knowledgeBase.' + (dialog || 'name'))" :confirm-loading="busy" :ok-text="t('knowledgeBase.save')" :cancel-text="t('knowledgeBase.cancel')" @cancel="dialog = ''" @ok="saveDialog"><a-form layout="vertical"><a-form-item v-if="dialog === 'move'" :label="t('knowledgeBase.destination')"><a-select v-model:value="destination" :options="moveOptions" show-search option-filter-prop="label" /></a-form-item><a-form-item v-else :label="t('knowledgeBase.name')" required><a-input v-model:value="name" :maxlength="255" @press-enter="saveDialog" /></a-form-item></a-form></a-modal>
+
+    <a-modal
+      ok-type="default"
+      :open="Boolean(dialog)"
+      :title="t('knowledgeBase.' + (dialog || 'name'))"
+      :confirm-loading="busy"
+      :ok-text="t('knowledgeBase.save')"
+      :cancel-text="t('knowledgeBase.cancel')"
+      @cancel="dialog = ''"
+      @ok="saveDialog"
+    >
+      <a-form layout="vertical">
+        <a-form-item v-if="dialog === 'move'" :label="t('knowledgeBase.destination')">
+          <a-select v-model:value="destination" :options="moveOptions" show-search option-filter-prop="label" />
+        </a-form-item>
+        <a-form-item v-else :label="t('knowledgeBase.name')" required>
+          <a-input v-model:value="name" :maxlength="255" @press-enter="saveDialog" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </main>
 </template>
 
 <style scoped>
-.kb-detail { padding: 24px; color: var(--site-text-color); }
-.kb-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 8px; }
-.kb-header .ant-breadcrumb { flex: 1; min-width: 0; }
-.kb-header :deep(.ant-breadcrumb ol) { flex-wrap: nowrap; }
-.kb-header :deep(.ant-breadcrumb li:last-child) { min-width: 0; }
-.kb-header-actions { flex-shrink: 0; }
-.kb-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 16px; font-size: 12px; color: var(--site-secondary-text-color); overflow-wrap: anywhere; }
-h2 { font-size: 14px; overflow-wrap: anywhere; }
-small, .source-path { color: var(--site-secondary-text-color); overflow-wrap: anywhere; }
-.kb-layout { display: grid; grid-template-columns: 200px minmax(350px, 1fr) minmax(280px, 360px); border: var(--light-border); background: var(--component-background); min-height: 600px; }
-.folders, .files, .right-pane { padding: 16px; min-width: 0; }
-.folders, .files { border-right: var(--light-border); }.file-toolbar { margin: 16px 0; }
-.files > .ant-input-search { margin-bottom: 16px; }.file-link { padding: 0; height: auto; white-space: normal; text-align: left; overflow-wrap: anywhere; }
-.files small { display: block; }.source-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.75; max-height: 65vh; overflow: auto; }
-.file-error { margin: 6px 0; max-width: 240px; font-size: 12px; color: var(--site-secondary-text-color); }.source-path { font-size: 12px; }article { min-width: 0; width: 100%; }
-@media (max-width: 1200px) { .kb-layout { grid-template-columns: 170px minmax(0, 1fr); }.right-pane { grid-column: 1 / -1; border-top: var(--light-border); } }
-@media (max-width: 650px) { .kb-detail { padding: 12px; }.kb-layout { grid-template-columns: minmax(0, 1fr); }.right-pane { grid-column: auto; }.folders { max-height: 200px; overflow: auto; } }
+.kb-detail {
+  min-height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  padding: 20px 28px 36px;
+}
+
+.kb-detail-inner {
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.kb-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.kb-header .ant-breadcrumb {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+}
+
+.kb-header :deep(.ant-breadcrumb ol) {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.kb-header :deep(.ant-breadcrumb li:last-child) {
+  min-width: 0;
+}
+
+.kb-header-actions {
+  flex-shrink: 0;
+}
+
+.kb-name {
+  display: block;
+  font-weight: 600;
+  color: var(--vv-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+  font-size: 12.5px;
+  color: var(--vv-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.kb-meta-desc {
+  color: var(--vv-text-secondary);
+}
+
+.kb-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-surface);
+  border: 1px solid var(--vv-border);
+  color: var(--vv-text-secondary);
+  font-size: 12px;
+}
+
+.kb-alert {
+  margin-bottom: 14px;
+}
+
+.kb-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(360px, 1fr) minmax(300px, 390px);
+  min-height: calc(100vh - var(--vv-header-height, 56px) - 148px);
+  overflow: hidden;
+}
+
+.folders {
+  padding: 16px 12px;
+  min-width: 0;
+  background: var(--vv-bg-subtle);
+  border-right: 1px solid var(--vv-border);
+  overflow-y: auto;
+}
+
+.folders :deep(.ant-tree) {
+  background: transparent;
+}
+
+.pane-heading {
+  margin: 0 0 10px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vv-text-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.files {
+  padding: 16px 20px;
+  min-width: 0;
+  border-right: 1px solid var(--vv-border);
+}
+
+.files-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--vv-border-subtle);
+}
+
+.folder-breadcrumbs {
+  min-width: 0;
+}
+
+.crumb-btn {
+  padding: 0 4px;
+  height: auto;
+}
+
+.file-toolbar {
+  margin: 0;
+}
+
+.files-search {
+  margin-bottom: 14px;
+}
+
+.skipped-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.folder-row-icon {
+  flex-shrink: 0;
+  color: var(--vv-accent);
+}
+
+.file-subpath {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--vv-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-tag {
+  margin: 0;
+  border-radius: var(--vv-radius-pill);
+}
+
+.size-cell {
+  font-size: 12.5px;
+  color: var(--vv-text-secondary);
+}
+
+.file-error {
+  margin: 6px 0 0;
+  max-width: 240px;
+  font-size: 12px;
+  color: var(--vv-text-secondary);
+}
+
+.right-pane {
+  padding: 12px 18px 18px;
+  min-width: 0;
+  background: var(--vv-bg-surface);
+}
+
+.preview-header {
+  margin-bottom: 12px;
+}
+
+.preview-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--vv-text);
+  overflow-wrap: anywhere;
+}
+
+.source-path {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--vv-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.source-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--vv-font-sans);
+  font-size: 13px;
+  line-height: 1.7;
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--vv-bg-subtle);
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-sm);
+  color: var(--vv-text);
+}
+
+.search-snippet {
+  margin-top: 8px;
+  max-height: 180px;
+}
+
+.info-descriptions {
+  margin-bottom: 14px;
+}
+
+.info-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-scope-hint {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--vv-text-secondary);
+}
+
+.search-mode-select {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.search-query-input {
+  margin-bottom: 12px;
+}
+
+.search-result-item {
+  padding-inline: 0;
+}
+
+.pane-empty {
+  margin: 36px 0;
+}
+
+article {
+  min-width: 0;
+  width: 100%;
+}
+
+@media (max-width: 1200px) {
+  .kb-layout {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+
+  .right-pane {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--vv-border);
+  }
+}
+
+@media (max-width: 650px) {
+  .kb-detail {
+    padding: 14px 12px 28px;
+  }
+
+  .kb-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .folders {
+    border-right: none;
+    border-bottom: 1px solid var(--vv-border);
+    max-height: 200px;
+  }
+
+  .files {
+    border-right: none;
+    padding: 14px;
+  }
+
+  .right-pane {
+    grid-column: auto;
+  }
+}
 </style>

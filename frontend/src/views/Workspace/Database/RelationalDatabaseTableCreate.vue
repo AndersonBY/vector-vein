@@ -53,7 +53,6 @@ const getDatabase = async () => {
   const getDatabaseResponse = await relationalDatabaseAPI('get', { rid: databaseId })
   if (getDatabaseResponse.status == 200) {
     database.value = getDatabaseResponse.data
-
   } else {
     message.error(getDatabaseResponse.msg)
   }
@@ -83,7 +82,7 @@ const create = async () => {
     table_schema: tableSchema.value,
   })
   if (response.status === 200) {
-    await router.push({ name: 'RelationalDatabaseDetail', params: { databaseId: databaseId } })
+    await router.push({ name: 'RelationalDatabaseDetail', params: { databaseId } })
   } else if (response.status === 400) {
     message.error(t('workspace.databaseTableCreate.table_name_already_exists'))
   } else if (response.status === 402) {
@@ -106,13 +105,13 @@ const tableSchemaColumns = [
     title: t('workspace.databaseTableCreate.column_type'),
     key: 'type',
     dataIndex: 'type',
-    width: '150px',
+    width: '180px',
   },
   {
     title: t('workspace.databaseTableCreate.max_length'),
     key: 'max_length',
     dataIndex: 'max_length',
-    width: '100px',
+    width: '120px',
   },
 ]
 const manualTableSchemaColumns = [
@@ -124,18 +123,16 @@ const manualTableSchemaColumns = [
     width: '80px',
   },
 ]
-const columnTypes = databaseColumnTypes.map(item => {
-  return {
-    label: t(`workspace.databaseTableCreate.type_${item}`) + `(${item})`,
-    value: item,
-  }
-})
+const columnTypes = databaseColumnTypes.map(item => ({
+  label: t(`workspace.databaseTableCreate.type_${item}`) + `(${item})`,
+  value: item,
+}))
 const getTableSchema = async () => {
   checkingTableSchema.value = true
   try {
     const response = await relationalDatabaseTableAPI('get_table_schema', {
       rid: databaseId,
-      ...tableInfo
+      ...tableInfo,
     })
     if (response.status == 200) {
       message.success(t('common.success'))
@@ -166,7 +163,7 @@ const addColumn = () => {
 }
 watchEffect(() => {
   if (tableInfo.add_method === 'manual' && tableSchema.value.length > 0) {
-    tableSchema.value[0].table_name = manualTableName.value;
+    tableSchema.value[0].table_name = manualTableName.value
   }
 })
 const removeColumn = (index) => {
@@ -178,37 +175,38 @@ const removeColumn = (index) => {
   <div class="loading-container" v-if="loading">
     <a-spin />
   </div>
-  <div class=" dataspace-container" v-else>
-    <a-row justify="center" :gutter="[16, 16]">
-      <a-col :xl="16" :lg="18" :md="20" :sm="22" :xs="24">
-        <a-breadcrumb>
-          <a-breadcrumb-item>
-            <router-link :to="{ name: 'DataSpaceMain', query: { tab: 'relational-database' } }">
-              <FileCabinet />
-              {{ t('components.layout.basicHeader.data_space') }}
-            </router-link>
-          </a-breadcrumb-item>
-          <a-breadcrumb-item>
-            <router-link :to="{ name: 'RelationalDatabaseDetail', params: { databaseId: database.rid } }">
-              <DatabaseSetting />
-              {{ database.name }}
-            </router-link>
-          </a-breadcrumb-item>
-          <a-breadcrumb-item>
-            {{ t('workspace.databaseTableCreate.add_table') }}
-          </a-breadcrumb-item>
-        </a-breadcrumb>
-      </a-col>
-      <a-col :xl="16" :lg="18" :md="20" :sm="22" :xs="24">
-        <a-card :loading="loading">
-          <template #title>
-            <DocDetail />
-            {{ t('workspace.databaseTableCreate.add_table') }}
-          </template>
+  <div class="table-create-page" v-else>
+    <div class="table-create-inner">
+      <a-breadcrumb class="create-breadcrumb">
+        <a-breadcrumb-item>
+          <router-link :to="{ name: 'DataSpaceMain', query: { tab: 'relational-database' } }" class="crumb-link">
+            <FileCabinet :size="14" />
+            <span>{{ t('components.layout.basicHeader.data_space') }}</span>
+          </router-link>
+        </a-breadcrumb-item>
+        <a-breadcrumb-item>
+          <router-link :to="{ name: 'RelationalDatabaseDetail', params: { databaseId: database.rid } }" class="crumb-link">
+            <DatabaseSetting :size="14" />
+            <span>{{ database.name }}</span>
+          </router-link>
+        </a-breadcrumb-item>
+        <a-breadcrumb-item>
+          {{ t('workspace.databaseTableCreate.add_table') }}
+        </a-breadcrumb-item>
+      </a-breadcrumb>
 
-          <a-steps :current="currentStep" :items="steps" style="margin-bottom: 30px;"></a-steps>
+      <header class="create-header">
+        <div class="create-title-row">
+          <DocDetail :size="20" class="create-title-icon" />
+          <h1 class="create-title">{{ t('workspace.databaseTableCreate.add_table') }}</h1>
+        </div>
+      </header>
 
-          <a-form v-if="currentStep == 0" :label-col="{ span: 6 }">
+      <div class="vv-surface-card wizard-surface">
+        <a-steps :current="currentStep" :items="steps" class="wizard-steps" />
+
+        <div v-if="currentStep == 0" class="wizard-step-body">
+          <a-form layout="vertical">
             <a-form-item :label="t('workspace.databaseTableCreate.add_method')">
               <a-radio-group v-model:value="tableInfo.add_method">
                 <a-radio-button value="table_file">
@@ -224,50 +222,83 @@ const removeColumn = (index) => {
             </a-form-item>
 
             <template v-if="tableInfo.add_method == 'table_file'">
-              <a-flex vertical gap="middle" style="margin-bottom: 30px;">
-                <a-alert :message="t('workspace.databaseTableCreate.upload_file_alert_title')"
-                  :description="t('workspace.databaseTableCreate.upload_file_alert_description')" type="info"
-                  show-icon />
-                <UploaderFieldUse v-model="tableInfo.files" :multiple="true"
-                  support-file-types=".xlsx, .xls, .csv, .txt, .sql" />
-              </a-flex vertical>
+              <a-flex vertical gap="middle">
+                <a-alert
+                  :message="t('workspace.databaseTableCreate.upload_file_alert_title')"
+                  :description="t('workspace.databaseTableCreate.upload_file_alert_description')"
+                  type="info"
+                  show-icon
+                />
+                <UploaderFieldUse
+                  v-model="tableInfo.files"
+                  :multiple="true"
+                  support-file-types=".xlsx, .xls, .csv, .txt, .sql"
+                />
+              </a-flex>
             </template>
+
             <template v-else-if="tableInfo.add_method == 'sql'">
               <a-form-item :label="t('workspace.databaseTableCreate.sql_statement')">
-                <a-textarea v-model:value="tableInfo.sql_statement"
+                <a-textarea
+                  v-model:value="tableInfo.sql_statement"
+                  class="vv-mono"
                   :status="tableInfo.sql_statement.length > 10000 ? 'error' : ''"
-                  :auto-size="{ minRows: 2, maxRows: 30 }" :show-count="true" />
+                  :auto-size="{ minRows: 4, maxRows: 24 }"
+                  :show-count="true"
+                />
                 <a-typography-text v-if="tableInfo.sql_statement.length > 10000" type="danger">
                   {{ t('workspace.databaseTableCreate.sql_statement_too_long') }}
                 </a-typography-text>
               </a-form-item>
             </template>
           </a-form>
+        </div>
 
-          <a-flex v-if="currentStep == 1" gap="middle" vertical>
+        <div v-if="currentStep == 1" class="wizard-step-body">
+          <a-flex gap="middle" vertical>
             <template v-if="tableInfo.add_method != 'manual'">
-              <a-card v-if="tableInfo.add_method == 'table_file'"
-                :title="t('workspace.databaseTableCreate.uploaded_files')">
-                <template #extra>
-                  <IconButton :text="t('workspace.databaseTableCreate.get_table_schema')" type="text" @click="getTableSchema" :loading="checkingTableSchema">
-                    <template #icon><TableFile /></template>
+              <div v-if="tableInfo.add_method == 'table_file'" class="uploaded-files-panel">
+                <div class="uploaded-files-header">
+                  <span class="uploaded-files-title">{{ t('workspace.databaseTableCreate.uploaded_files') }}</span>
+                  <IconButton
+                    :text="t('workspace.databaseTableCreate.get_table_schema')"
+                    type="default"
+                    size="small"
+                    @click="getTableSchema"
+                    :loading="checkingTableSchema"
+                  >
+                    <template #icon><TableFile :size="15" /></template>
                   </IconButton>
-                </template>
+                </div>
                 <a-list size="small" :data-source="tableInfo.files">
                   <template #renderItem="{ item }">
-                    <a-list-item>
-                      <TableFile />
-                      {{ item }}
+                    <a-list-item class="uploaded-file-row">
+                      <TableFile :size="14" />
+                      <span class="vv-mono">{{ item }}</span>
                     </a-list-item>
                   </template>
                 </a-list>
-              </a-card>
-              <IconButton :text="t('workspace.databaseTableCreate.get_table_schema')" v-else-if="tableInfo.add_method == 'sql'" type="text" @click="getTableSchema"
-                :loading="checkingTableSchema">
-                <template #icon><TableFile /></template>
-              </IconButton>
-              <a-table v-for="table in tableSchema" :columns="tableSchemaColumns" :data-source="table.columns"
-                :pagination="{ hideOnSinglePage: true }" style="width: 100%">
+              </div>
+
+              <div v-else-if="tableInfo.add_method == 'sql'">
+                <IconButton
+                  :text="t('workspace.databaseTableCreate.get_table_schema')"
+                  type="default"
+                  @click="getTableSchema"
+                  :loading="checkingTableSchema"
+                >
+                  <template #icon><TableFile :size="15" /></template>
+                </IconButton>
+              </div>
+
+              <a-table
+                v-for="table in tableSchema"
+                :key="table.table_name"
+                :columns="tableSchemaColumns"
+                :data-source="table.columns"
+                :pagination="{ hideOnSinglePage: true }"
+                style="width: 100%"
+              >
                 <template #title>
                   <a-flex gap="small" align="center">
                     <a-typography-text strong style="flex-shrink: 0;">
@@ -278,18 +309,23 @@ const removeColumn = (index) => {
                 </template>
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.dataIndex == 'type'">
-                    <a-select v-model:value="record.type" :options="columnTypes"></a-select>
+                    <a-select v-model:value="record.type" :options="columnTypes" style="width: 100%;" />
                   </template>
                   <template v-else-if="column.dataIndex == 'max_length' && record.type == 'VARCHAR'">
-                    <a-input-number v-model:value="record.max_length" :min="1" />
+                    <a-input-number v-model:value="record.max_length" :min="1" class="vv-tabular" />
                   </template>
                 </template>
               </a-table>
             </template>
+
             <template v-else-if="tableInfo.add_method == 'manual'">
-              <a-table v-if="tableSchema.length > 0" :disabled="Object.keys(tableSchema).length == 0"
-                :columns="manualTableSchemaColumns" :data-source="tableSchema[0].columns"
-                :pagination="{ hideOnSinglePage: true }">
+              <a-table
+                v-if="tableSchema.length > 0"
+                :disabled="Object.keys(tableSchema).length == 0"
+                :columns="manualTableSchemaColumns"
+                :data-source="tableSchema[0].columns"
+                :pagination="{ hideOnSinglePage: true }"
+              >
                 <template #title>
                   <a-flex gap="small" align="center">
                     <a-typography-text strong style="flex-shrink: 0;">
@@ -300,75 +336,90 @@ const removeColumn = (index) => {
                 </template>
                 <template #bodyCell="{ column, index, record }">
                   <template v-if="column.dataIndex == 'name'">
-                    <a-input v-model:value="record.name"></a-input>
+                    <a-input v-model:value="record.name" />
                     <a-typography-text v-if="record.name.includes(' ')" type="danger">
                       {{ t('workspace.databaseTableCreate.no_space_in_column_name') }}
                     </a-typography-text>
                   </template>
                   <template v-else-if="column.dataIndex == 'type'">
-                    <a-select v-model:value="record.type" :options="columnTypes" style="width: 100%;"></a-select>
+                    <a-select v-model:value="record.type" :options="columnTypes" style="width: 100%;" />
                   </template>
                   <template v-else-if="column.dataIndex == 'max_length' && record.type == 'VARCHAR'">
-                    <a-input-number v-model:value="record.max_length" :min="1" />
+                    <a-input-number v-model:value="record.max_length" :min="1" class="vv-tabular" />
                   </template>
                   <template v-else-if="column.dataIndex == 'action'">
-                    <IconButton :text="t('common.delete')" type="text" @click="removeColumn(index)">
-                      <template #icon><Delete /></template>
+                    <IconButton :text="t('common.delete')" type="text" danger size="small" @click="removeColumn(index)">
+                      <template #icon><Delete :size="15" /></template>
                     </IconButton>
                   </template>
                 </template>
               </a-table>
-              <IconButton :text="t('workspace.databaseTableCreate.add_column')" @click="addColumn">
-                <template #icon><Plus /></template>
-              </IconButton>
+              <div>
+                <IconButton :text="t('workspace.databaseTableCreate.add_column')" type="default" @click="addColumn">
+                  <template #icon><Plus :size="15" /></template>
+                </IconButton>
+              </div>
             </template>
+
             <a-flex vertical gap="middle" v-else-if="tableInfo.add_method == 'sql'">
-              <IconButton :text="t('workspace.databaseTableCreate.get_table_schema')" type="text" @click="getTableSchema" :loading="checkingTableSchema">
-                <template #icon><TableFile /></template>
+              <IconButton
+                :text="t('workspace.databaseTableCreate.get_table_schema')"
+                type="default"
+                @click="getTableSchema"
+                :loading="checkingTableSchema"
+              >
+                <template #icon><TableFile :size="15" /></template>
               </IconButton>
-              <a-table v-for="table in tableSchema" :columns="tableSchemaColumns" :data-source="table.columns"
-                :pagination="{ hideOnSinglePage: true }" style="width: 100%">
+              <a-table
+                v-for="table in tableSchema"
+                :key="table.table_name"
+                :columns="tableSchemaColumns"
+                :data-source="table.columns"
+                :pagination="{ hideOnSinglePage: true }"
+                style="width: 100%"
+              >
                 <template #title>
                   <a-flex gap="small" align="center">
-                    <a-typography-text strong>
-                      {{ table.table_name }}
-                    </a-typography-text>
+                    <a-typography-text strong>{{ table.table_name }}</a-typography-text>
                   </a-flex>
                 </template>
               </a-table>
             </a-flex>
           </a-flex>
+        </div>
 
-          <a-flex v-if="currentStep == 2">
-            <a-flex vertical gap="middle" style="width: 100%">
-              <a-table v-for="table in tableSchema" :columns="tableSchemaColumns" :data-source="table.columns"
-                :pagination="{ hideOnSinglePage: true }" style="width: 100%">
-                <template #title>
-                  <a-flex gap="small" align="center">
-                    <a-typography-text strong>
-                      {{ table.table_name }}
-                    </a-typography-text>
-                  </a-flex>
-                </template>
-              </a-table>
-            </a-flex>
+        <div v-if="currentStep == 2" class="wizard-step-body">
+          <a-flex vertical gap="middle" style="width: 100%">
+            <a-table
+              v-for="table in tableSchema"
+              :key="table.table_name"
+              :columns="tableSchemaColumns"
+              :data-source="table.columns"
+              :pagination="{ hideOnSinglePage: true }"
+              style="width: 100%"
+            >
+              <template #title>
+                <a-flex gap="small" align="center">
+                  <a-typography-text strong>{{ table.table_name }}</a-typography-text>
+                </a-flex>
+              </template>
+            </a-table>
           </a-flex>
+        </div>
 
-          <a-flex justify="flex-end" gap="small" style="margin-top: 16px;">
-            <a-button :disabled="currentStep == 0" @click="currentStep -= 1">
-              {{ t('common.previous_step') }}
-            </a-button>
-            <a-button v-if="currentStep < 2" type="default" :disabled="nextStepDisabled" @click="currentStep += 1">
-              {{ t('common.next_step') }}
-            </a-button>
-            <a-button v-else-if="currentStep == 2" type="default" :loading="creating" @click="create">
-              {{ t('common.finish') }}
-            </a-button>
-          </a-flex>
-
-        </a-card>
-      </a-col>
-    </a-row>
+        <footer class="wizard-footer">
+          <a-button :disabled="currentStep == 0" @click="currentStep -= 1">
+            {{ t('common.previous_step') }}
+          </a-button>
+          <a-button v-if="currentStep < 2" type="default" :disabled="nextStepDisabled" @click="currentStep += 1">
+            {{ t('common.next_step') }}
+          </a-button>
+          <a-button v-else-if="currentStep == 2" type="default" :loading="creating" @click="create">
+            {{ t('common.finish') }}
+          </a-button>
+        </footer>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -377,10 +428,116 @@ const removeColumn = (index) => {
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 80vh;
+  height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-canvas);
 }
 
-.dataspace-container {
-  padding: 16px;
+.table-create-page {
+  min-height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-canvas);
+  color: var(--vv-text);
+  padding: 20px 28px 44px;
+}
+
+.table-create-inner {
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.create-breadcrumb {
+  font-size: 13px;
+}
+
+.crumb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.create-header {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--vv-border);
+}
+
+.create-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.create-title-icon {
+  color: var(--vv-accent);
+  flex-shrink: 0;
+}
+
+.create-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--vv-text);
+}
+
+.wizard-surface {
+  padding: 24px 28px;
+}
+
+.wizard-steps {
+  margin-bottom: 28px;
+}
+
+.wizard-step-body {
+  min-height: 220px;
+}
+
+.uploaded-files-panel {
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
+  overflow: hidden;
+}
+
+.uploaded-files-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--vv-border-subtle);
+}
+
+.uploaded-files-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vv-text);
+}
+
+.uploaded-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--vv-text-secondary);
+}
+
+.wizard-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--vv-border-subtle);
+}
+
+@media (max-width: 760px) {
+  .table-create-page {
+    padding: 16px 14px 32px;
+  }
+
+  .wizard-surface {
+    padding: 18px 16px;
+  }
 }
 </style>

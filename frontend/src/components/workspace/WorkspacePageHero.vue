@@ -8,28 +8,53 @@ defineProps({
 <template>
   <header class="workspace-page-header">
     <div class="page-heading">
-      <a-typography-title :level="2" class="page-title">{{ title }}</a-typography-title>
-      <a-typography-paragraph v-if="description" type="secondary" class="page-description">
+      <h1 class="page-title">{{ title }}</h1>
+      <p v-if="description" class="page-description">
         {{ description }}
-      </a-typography-paragraph>
+      </p>
     </div>
-    <a-flex v-if="$slots.actions" wrap gap="small" class="page-actions">
+    <div v-if="$slots.actions" class="page-actions">
       <slot name="actions" />
-    </a-flex>
+    </div>
   </header>
 </template>
 
 <style scoped>
 .workspace-page-header {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 16px 24px;
-  padding: 8px 0 16px;
+  gap: 14px 24px;
+  padding: 4px 0 18px;
+  border-bottom: 1px solid var(--vv-border);
+  margin-bottom: 20px;
 }
-.page-heading { min-width: 0; }
-.page-title { margin: 0; font-size: 24px; }
-.page-description { margin: 4px 0 0; }
-.page-actions { align-items: center; }
+
+.page-heading {
+  min-width: 0;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--vv-text);
+}
+
+.page-description {
+  margin: 5px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vv-text-secondary);
+}
+
+.page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 </style>

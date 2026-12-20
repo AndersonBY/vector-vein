@@ -15,6 +15,7 @@ import i18n from '@/locales/index'
 import { getPageTitle } from '@/utils/title'
 
 import 'ant-design-vue/dist/reset.css'
+import '@/assets/css/design-tokens.css'
 import '@/icons/icons.css'
 import '@/assets/css/scrollbar.css'
 

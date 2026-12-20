@@ -892,7 +892,7 @@ function clearWorkflow() {
 
 <style scoped>
 .space-container {
-  height: calc(100vh - 64px);
+  height: calc(100vh - var(--vv-header-height, 56px));
 }
 
 .main-use-container {

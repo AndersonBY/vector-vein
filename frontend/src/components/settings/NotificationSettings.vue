@@ -41,5 +41,5 @@ const testNotification = async () => {
 .notification-settings { max-width: 720px; }
 .notification-copy { flex: 1 1 260px; min-width: 0; }
 .notification-actions { flex: 0 1 auto; }
-p { margin: 6px 0 0; color: var(--site-secondary-text-color); line-height: 1.6; }
+p { margin: 6px 0 0; color: var(--vv-text-secondary); line-height: 1.6; }
 </style>

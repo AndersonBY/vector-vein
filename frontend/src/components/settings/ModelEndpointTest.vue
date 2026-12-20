@@ -70,9 +70,37 @@ const { state, submit } = useModelEndpointTest(() => ({
 </template>
 
 <style scoped>
-.model-endpoint-test { margin-top: 16px; }
-.compact .model-test-button, .compact .model-test-result { margin-left: 33.333333%; }
-.model-test-result { margin-top: 12px; overflow-wrap: anywhere; }
-.model-test-result pre { white-space: pre-wrap; font-family: inherit; }
-.model-test-result [role="alert"] { color: #cf1322; white-space: pre-wrap; }
+.model-endpoint-test {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--vv-border-subtle);
+}
+
+.compact .model-test-button,
+.compact .model-test-result {
+  margin-left: 33.333333%;
+}
+
+.model-test-result {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.model-test-result pre {
+  margin: 6px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--vv-radius-sm);
+  border: 1px solid var(--vv-border-subtle);
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text);
+  white-space: pre-wrap;
+  font-family: var(--vv-font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.model-test-result [role="alert"] {
+  color: var(--vv-danger);
+  white-space: pre-wrap;
+}
 </style>

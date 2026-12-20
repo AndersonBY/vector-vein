@@ -976,241 +976,274 @@ const llmNodesCount = computed(() => {
     <a-spin size="large" />
   </div>
   <div class="editor-container" v-else>
-    <div class="title-container">
-      <a-row style="width: 100%;">
-        <a-col :span="8">
-          <a-flex gap="middle" align="center">
-            <a-typography-link @click="exitConfirm" style="text-wrap: nowrap;">
-              <Left />
-              {{ t('common.back') }}
-            </a-typography-link>
-            <a-modal v-model:open="exitModalOpen">
-              <template #title>{{ t('settings.unsaved_changes') }}</template>
+    <header class="title-container">
+      <div class="header-left">
+        <button type="button" class="editor-back-btn vv-pressable" @click="exitConfirm">
+          <Left :size="15" />
+          <span>{{ t('common.back') }}</span>
+        </button>
 
-              {{ t('workspace.workflowEditor.exit_not_saved_confirm') }}
+        <span class="header-sep" aria-hidden="true" />
 
-              <template #footer>
-                <a-button @click="exitModalOpen = false">{{ t('common.cancel') }}</a-button>
-                <a-button @click="exitNoSave">
-                  {{ t('workspace.workflowEditor.exit_without_save') }}
-                </a-button>
-                <a-button type="primary" @click="saveAndExit">
-                  {{ t('workspace.workflowEditor.save_and_exit') }}
-                </a-button>
-              </template>
-            </a-modal>
+        <a-typography-text
+          class="title"
+          :ellipsis="true"
+          :editable="{ triggerType: ['text', 'icon'] }"
+          v-model:content="currentWorkflow.title"
+        />
+      </div>
 
-            <a-typography-text class="title" :ellipsis="true" :editable="{ triggerType: ['text', 'icon'] }"
-              v-model:content="currentWorkflow.title" />
-          </a-flex>
-        </a-col>
+      <div class="header-center">
+        <a-segmented v-model:value="activeTab" :options="tabs" @change="updateWorkflowData" />
+      </div>
 
-        <a-col :span="8" style="display: flex; justify-content: center;">
-          <a-segmented v-model:value="activeTab" :options="tabs" @change="updateWorkflowData" />
-        </a-col>
+      <div class="header-right">
+        <a-space :size="6">
+          <IconButton :text="t('workspace.workflowEditor.edit_code')" type="text" size="small" @click="codeEditorModal.openEditor">
+            <template #icon><Code :size="16" /></template>
+          </IconButton>
+          <IconButton :text="t('workspace.workflowEditor.test_run')" type="text" size="small" @click="testRunModal.openTestModal">
+            <template #icon><Bug :size="16" /></template>
+          </IconButton>
+          <IconButton
+            :text="diagnosisRecordId ? t('workspace.workflowEditor.cannot_save_when_diagnosing') : t('common.save')"
+            type="primary"
+            @click="saveWorkflow"
+            :loading="saving"
+            :disabled="!!diagnosisRecordId"
+          >
+            <template #icon><Save :size="16" /></template>
+          </IconButton>
+        </a-space>
+      </div>
+    </header>
 
-        <a-col :span="8" style="display: flex; justify-content: end;">
-          <a-space>
-            <IconButton :text="t('workspace.workflowEditor.edit_code')" type="text" size="small" @click="codeEditorModal.openEditor">
-              <template #icon><Code /></template>
-            </IconButton>
-            <IconButton :text="t('workspace.workflowEditor.test_run')" type="text" size="small" @click="testRunModal.openTestModal">
-              <template #icon><Bug /></template>
-            </IconButton>
-            <IconButton :text="diagnosisRecordId ? t('workspace.workflowEditor.cannot_save_when_diagnosing') : t('common.save')" type="primary" @click="saveWorkflow" :loading="saving" :disabled="!!diagnosisRecordId">
-              <template #icon><Save /></template>
-            </IconButton>
-            <a-modal v-model:open="saveCheckModalOpen" :footer="null">
-              <template #title>
-                <a-typography-text type="warning">
-                  <Caution />
-                  {{ t('workspace.workflowEditor.workflow_check_warning') }}
-                </a-typography-text>
-              </template>
+    <a-modal v-model:open="exitModalOpen">
+      <template #title>{{ t('settings.unsaved_changes') }}</template>
+      {{ t('workspace.workflowEditor.exit_not_saved_confirm') }}
+      <template #footer>
+        <a-button @click="exitModalOpen = false">{{ t('common.cancel') }}</a-button>
+        <a-button @click="exitNoSave">
+          {{ t('workspace.workflowEditor.exit_without_save') }}
+        </a-button>
+        <a-button type="primary" @click="saveAndExit">
+          {{ t('workspace.workflowEditor.save_and_exit') }}
+        </a-button>
+      </template>
+    </a-modal>
 
-              <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasInput">
-                {{ t('workspace.workflowEditor.workflow_has_no_inputs') }}
-              </a-typography-paragraph>
-              <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasOutput">
-                {{ t('workspace.workflowEditor.workflow_has_no_outputs') }}
-              </a-typography-paragraph>
-              <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasTrigger">
-                {{ t('workspace.workflowEditor.workflow_has_no_triggers') }}
-              </a-typography-paragraph>
-              <a-typography-paragraph type="danger" v-if="!workflowCheckList.noCycle">
-                {{ t('workspace.workflowEditor.workflow_has_cycles') }}
-              </a-typography-paragraph>
-              <a-typography-paragraph type="danger" v-if="!workflowCheckList.noIsolatedNodes">
-                {{ t('workspace.workflowEditor.workflow_has_isolated_nodes') }}
-              </a-typography-paragraph>
+    <a-modal v-model:open="saveCheckModalOpen" :footer="null">
+      <template #title>
+        <a-typography-text type="warning">
+          <Caution />
+          {{ t('workspace.workflowEditor.workflow_check_warning') }}
+        </a-typography-text>
+      </template>
 
-            </a-modal>
-          </a-space>
-          <CodeEditorModal language="json" v-model:open="codeEditorModal.open" v-model:code="codeEditorModal.code"
-            @save="codeEditorModal.updateCode" />
-          <a-modal v-model:open="testRunModal.open"
-            :title="`${t('workspace.workflowEditor.test_run')}: ${currentWorkflow.title}`" :footer="null"
-            width="90vw" class="test-run-modal">
-            <WorkflowUse v-if="testRunModal.open" :workflow="currentWorkflow" :isTemplate="false"
-              style="flex: 1;" />
-          </a-modal>
-        </a-col>
-      </a-row>
-    </div>
+      <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasInput">
+        {{ t('workspace.workflowEditor.workflow_has_no_inputs') }}
+      </a-typography-paragraph>
+      <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasOutput">
+        {{ t('workspace.workflowEditor.workflow_has_no_outputs') }}
+      </a-typography-paragraph>
+      <a-typography-paragraph type="danger" v-if="!workflowCheckList.hasTrigger">
+        {{ t('workspace.workflowEditor.workflow_has_no_triggers') }}
+      </a-typography-paragraph>
+      <a-typography-paragraph type="danger" v-if="!workflowCheckList.noCycle">
+        {{ t('workspace.workflowEditor.workflow_has_cycles') }}
+      </a-typography-paragraph>
+      <a-typography-paragraph type="danger" v-if="!workflowCheckList.noIsolatedNodes">
+        {{ t('workspace.workflowEditor.workflow_has_isolated_nodes') }}
+      </a-typography-paragraph>
+    </a-modal>
 
-    <div v-show="activeTab == 'info'" class="workflow-info-editor">
-      <a-row justify="center">
-        <a-col :lg="16" :md="20" :sm="22" :xs="24">
-          <div class="info-section">
-            <div class="section-header">
-              <span class="section-title">{{ t('workspace.workflowEditor.statistics') }}</span>
-              <a-typography-text type="secondary" v-if="currentWorkflow.update_time">
-                {{ t('workspace.workflowEditor.last_updated') }}: {{ formatTime(currentWorkflow.update_time) }}
-              </a-typography-text>
-            </div>
-            <div class="section-content">
-              <a-row :gutter="[24, 16]">
-                <a-col :md="8" :sm="8" :xs="24">
-                  <div class="stat-card">
-                    <div class="stat-icon node-icon">
-                      <ConnectionPoint fill="#1890ff" size="24" />
-                    </div>
-                    <div class="stat-info">
-                      <div class="stat-value">{{currentWorkflow.data?.nodes?.filter(n => !n.ignored)?.length || 0}}
-                      </div>
-                      <div class="stat-label">{{ t('workspace.workflowEditor.nodes_count') }}</div>
-                    </div>
-                  </div>
-                </a-col>
+    <CodeEditorModal
+      language="json"
+      v-model:open="codeEditorModal.open"
+      v-model:code="codeEditorModal.code"
+      @save="codeEditorModal.updateCode"
+    />
 
-                <a-col :md="8" :sm="8" :xs="24">
-                  <div class="stat-card">
-                    <div class="stat-icon edge-icon">
-                      <Connection fill="#52c41a" size="24" />
-                    </div>
-                    <div class="stat-info">
-                      <div class="stat-value">{{currentWorkflow.data?.edges?.filter(e => !e.ignored)?.length || 0}}
-                      </div>
-                      <div class="stat-label">{{ t('workspace.workflowEditor.connections') }}</div>
-                    </div>
-                  </div>
-                </a-col>
+    <a-modal
+      v-model:open="testRunModal.open"
+      :title="`${t('workspace.workflowEditor.test_run')}: ${currentWorkflow.title}`"
+      :footer="null"
+      width="90vw"
+      class="test-run-modal"
+    >
+      <WorkflowUse v-if="testRunModal.open" :workflow="currentWorkflow" :isTemplate="false" style="flex: 1;" />
+    </a-modal>
 
-                <a-col :md="8" :sm="8" :xs="24">
-                  <div class="stat-card">
-                    <div class="stat-icon time-icon">
-                      <Robot fill="#fa8c16" size="24" />
-                    </div>
-                    <div class="stat-info">
-                      <div class="stat-value">
-                        {{ llmNodesCount }}
-                      </div>
-                      <div class="stat-label">{{ t('workspace.workflowEditor.llm_nodes_count') }}</div>
-                    </div>
-                  </div>
-                </a-col>
-              </a-row>
-            </div>
+    <div v-show="activeTab == 'info'" class="workflow-info-editor custom-scrollbar">
+      <div class="info-container">
+        <section class="info-section vv-surface-card">
+          <div class="section-header">
+            <span class="section-title">{{ t('workspace.workflowEditor.statistics') }}</span>
+            <span v-if="currentWorkflow.update_time" class="section-meta vv-tabular">
+              {{ t('workspace.workflowEditor.last_updated') }}: {{ formatTime(currentWorkflow.update_time) }}
+            </span>
           </div>
+          <div class="section-content">
+            <div class="stats-grid">
+              <div class="stat-card">
+                <div class="stat-icon node-icon">
+                  <ConnectionPoint :size="20" />
+                </div>
+                <div class="stat-info">
+                  <div class="stat-value vv-tabular">
+                    {{ currentWorkflow.data?.nodes?.filter(n => !n.ignored)?.length || 0 }}
+                  </div>
+                  <div class="stat-label">{{ t('workspace.workflowEditor.nodes_count') }}</div>
+                </div>
+              </div>
 
-          <div class="info-section">
-            <div class="section-header">
-              <span class="section-title">{{ t('workspace.workflowEditor.basic_info') }}</span>
-              <div class="section-actions">
-                <TagManage />
+              <div class="stat-card">
+                <div class="stat-icon edge-icon">
+                  <Connection :size="20" />
+                </div>
+                <div class="stat-info">
+                  <div class="stat-value vv-tabular">
+                    {{ currentWorkflow.data?.edges?.filter(e => !e.ignored)?.length || 0 }}
+                  </div>
+                  <div class="stat-label">{{ t('workspace.workflowEditor.connections') }}</div>
+                </div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-icon time-icon">
+                  <Robot :size="20" />
+                </div>
+                <div class="stat-info">
+                  <div class="stat-value vv-tabular">
+                    {{ llmNodesCount }}
+                  </div>
+                  <div class="stat-label">{{ t('workspace.workflowEditor.llm_nodes_count') }}</div>
+                </div>
               </div>
             </div>
-            <div class="section-content">
-              <a-row :gutter="[24, 16]">
-                <a-col :md="24" :lg="24">
-                  <div class="field-item">
-                    <div class="field-label">{{ t('workspace.workflowEditor.tags') }}</div>
-                    <TagInput v-model="currentWorkflow.tags" />
-                    <div class="helper-text">{{ t('workspace.workflowEditor.tags_helper') }}
-                    </div>
-                  </div>
-                </a-col>
+          </div>
+        </section>
 
-                <a-col :md="24" :lg="24">
-                  <div class="field-item">
-                    <div class="field-label">{{ t('workspace.workflowEditor.brief_info') }}</div>
-                    <MarkdownEditor v-model="currentWorkflow.brief" />
-                    <div class="helper-text">{{ t('workspace.workflowEditor.brief_helper') }}
-                    </div>
-                  </div>
-                </a-col>
-              </a-row>
+        <section class="info-section vv-surface-card">
+          <div class="section-header">
+            <span class="section-title">{{ t('workspace.workflowEditor.basic_info') }}</span>
+            <div class="section-actions">
+              <TagManage />
             </div>
           </div>
+          <div class="section-content">
+            <div class="fields-stack">
+              <div class="field-item">
+                <div class="field-label">{{ t('workspace.workflowEditor.tags') }}</div>
+                <TagInput v-model="currentWorkflow.tags" />
+                <div class="helper-text">{{ t('workspace.workflowEditor.tags_helper') }}</div>
+              </div>
 
-          <div class="info-section">
-            <div class="section-header">
-              <span class="section-title">{{ t('workspace.workflowEditor.visual_assets') }}</span>
+              <div class="field-item">
+                <div class="field-label">{{ t('workspace.workflowEditor.brief_info') }}</div>
+                <MarkdownEditor v-model="currentWorkflow.brief" />
+                <div class="helper-text">{{ t('workspace.workflowEditor.brief_helper') }}</div>
+              </div>
             </div>
-            <div class="section-content">
-              <a-row :gutter="[24, 24]">
-                <a-col :md="12" :sm="24" :xs="24">
-                  <div class="field-item">
-                    <div class="field-label">{{ t('workspace.workflowEditor.brief_images') }}</div>
-                    <UploaderFieldUse v-model="currentWorkflow.images" :multiple="true" :supportFileTypes="'image/*'" />
-                    <div class="helper-text">{{ t('workspace.workflowEditor.images_helper') }}</div>
-                  </div>
-                </a-col>
+          </div>
+        </section>
 
-                <a-col :md="12" :sm="24" :xs="24">
-                  <div class="field-item">
-                    <div class="field-label">{{ t('common.preview') }}</div>
-                    <div class="preview-container">
-                      <div v-if="currentWorkflow.images && currentWorkflow.images.length > 0" class="image-preview">
-                        <!-- <img :src="currentWorkflow.images[0]" class="preview-image" alt="preview" /> -->
-                        <ImageCarousel :images="currentWorkflow.images" />
-                      </div>
-                      <div v-else class="empty-preview">
-                        <div class="empty-preview-content">
-                          {{ t('workspace.workflowEditor.no_image_placeholder') }}
-                        </div>
+        <section class="info-section vv-surface-card">
+          <div class="section-header">
+            <span class="section-title">{{ t('workspace.workflowEditor.visual_assets') }}</span>
+          </div>
+          <div class="section-content">
+            <a-row :gutter="[24, 24]">
+              <a-col :md="12" :sm="24" :xs="24">
+                <div class="field-item">
+                  <div class="field-label">{{ t('workspace.workflowEditor.brief_images') }}</div>
+                  <UploaderFieldUse v-model="currentWorkflow.images" :multiple="true" :supportFileTypes="'image/*'" />
+                  <div class="helper-text">{{ t('workspace.workflowEditor.images_helper') }}</div>
+                </div>
+              </a-col>
+
+              <a-col :md="12" :sm="24" :xs="24">
+                <div class="field-item">
+                  <div class="field-label">{{ t('common.preview') }}</div>
+                  <div class="preview-container">
+                    <div v-if="currentWorkflow.images && currentWorkflow.images.length > 0" class="image-preview">
+                      <ImageCarousel :images="currentWorkflow.images" />
+                    </div>
+                    <div v-else class="empty-preview">
+                      <div class="empty-preview-content">
+                        {{ t('workspace.workflowEditor.no_image_placeholder') }}
                       </div>
                     </div>
                   </div>
-                </a-col>
-              </a-row>
-            </div>
+                </div>
+              </a-col>
+            </a-row>
           </div>
-        </a-col>
-      </a-row>
+        </section>
+      </div>
     </div>
 
-    <a-layout v-show="activeTab == 'canvas'" has-sider style="height: 100%;">
-      <a-layout-sider class="custom-scrollbar" :defaultCollapsed="collapsed" v-model:collapsed="collapsed"
-        :trigger="null" :width="220" collapsible :collapsedWidth="48" @collapse="onCollapse" breakpoint="lg"
-        :theme="componentTheme" :style="{ overflowY: sidebarHover ? 'auto' : 'hidden' }"
-        @mouseover="sidebarHover = true" @mouseleave="sidebarHover = false">
+    <a-layout v-show="activeTab == 'canvas'" has-sider class="editor-canvas-layout">
+      <a-layout-sider
+        class="editor-node-sider custom-scrollbar"
+        :defaultCollapsed="collapsed"
+        v-model:collapsed="collapsed"
+        :trigger="null"
+        :width="236"
+        collapsible
+        :collapsedWidth="52"
+        @collapse="onCollapse"
+        breakpoint="lg"
+        :theme="componentTheme"
+        :style="{ overflowY: sidebarHover ? 'auto' : 'hidden' }"
+        @mouseover="sidebarHover = true"
+        @mouseleave="sidebarHover = false"
+      >
         <div v-if="!collapsed" class="node-sidebar-tools">
-          <a-input-search v-model:value="nodeSearchKeyword" allow-clear
-            :placeholder="t('workspace.workflowEditor.search_nodes_placeholder')" />
-          <a-select v-model:value="selectedNodeCategory" :options="nodeCategoryFilterOptions" />
-          <a-select v-model:value="selectedNodeTag" :options="nodeTagFilterOptions" />
+          <a-input-search
+            v-model:value="nodeSearchKeyword"
+            allow-clear
+            size="small"
+            :placeholder="t('workspace.workflowEditor.search_nodes_placeholder')"
+          />
+          <div class="node-filter-row">
+            <a-select v-model:value="selectedNodeCategory" size="small" :options="nodeCategoryFilterOptions" />
+            <a-select v-model:value="selectedNodeTag" size="small" :options="nodeTagFilterOptions" />
+          </div>
           <div v-if="recentNodeEntries.length > 0" class="recent-node-section">
-            <a-typography-text strong>
+            <span class="recent-node-label">
               {{ t('workspace.workflowEditor.recent_nodes') }}
-            </a-typography-text>
-            <a-flex wrap gap="small">
-              <a-tag v-for="node in recentNodeEntries" :key="`recent-${node.nodeType}`" class="recent-node-tag"
-                @click="addNodeToViewportCenter(node.nodeType)">
+            </span>
+            <div class="recent-node-tags">
+              <a-tag
+                v-for="node in recentNodeEntries"
+                :key="`recent-${node.nodeType}`"
+                :bordered="false"
+                class="recent-node-tag"
+                @click="addNodeToViewportCenter(node.nodeType)"
+              >
                 {{ node.title }}
               </a-tag>
-            </a-flex>
+            </div>
           </div>
         </div>
-        <a-menu :theme="componentTheme" mode="inline">
+        <a-menu :theme="componentTheme" mode="inline" class="node-palette-menu">
           <a-sub-menu v-for="category in visibleNodeCategoryOptions" :key="`category-${category.name}`" :icon="category.icon">
             <template #title>
               {{ getNodeCategoryTitle(category.name) }}
             </template>
-            <a-menu-item :data-node-type="node" :id="node" draggable="true" @touchstart="onTouchStart"
-              @touchmove="onTouchMove" @dragend="onNewNodeDragEnd" @touchend="onNewNodeDragEnd"
+            <a-menu-item
+              :data-node-type="node"
+              :id="node"
+              draggable="true"
+              @touchstart="onTouchStart"
+              @touchmove="onTouchMove"
+              @dragend="onNewNodeDragEnd"
+              @touchend="onNewNodeDragEnd"
               @click="addNodeToViewportCenter(node)"
-              v-for="(node, nodeIndex) in filteredNodeCategories[category.name]" :key="`node-${nodeIndex}`">
+              v-for="(node, nodeIndex) in filteredNodeCategories[category.name]"
+              :key="`node-${nodeIndex}`"
+            >
               <span :data-node-type="node">
                 {{ getNodeTitle(category.name, node) }}
               </span>
@@ -1222,53 +1255,75 @@ const llmNodesCount = computed(() => {
             </a-typography-text>
           </div>
           <div class="collapse-button">
-            <IconButton :text="t(collapsed ? 'workspace.taskAgentSpace.expand_sidebar' : 'workspace.taskAgentSpace.collapse_sidebar')" type="text" @click="onCollapse(!collapsed)">
+            <IconButton
+              :text="t(collapsed ? 'workspace.taskAgentSpace.expand_sidebar' : 'workspace.taskAgentSpace.collapse_sidebar')"
+              type="text"
+              @click="onCollapse(!collapsed)"
+            >
               <template #icon><MenuFoldOne v-if="collapsed" class="trigger" /><MenuUnfoldOne v-else class="trigger" /></template>
             </IconButton>
           </div>
         </a-menu>
       </a-layout-sider>
-      <a-layout style="background-color: var(--component-background);">
-        <a-alert v-if="diagnosisRecord" banner>
+
+      <a-layout class="editor-stage">
+        <a-alert v-if="diagnosisRecord" banner class="diagnosis-banner">
           <template #message>
             <a-flex align="center" justify="space-between">
               <a-typography-text>
                 {{ t('workspace.workflowEditor.diagnosing_record', {
-                  record: `${diagnosisRecord.title}
-                ${diagnosisRecord.data.rid}`
+                  record: `${diagnosisRecord.title} ${diagnosisRecord.data.rid}`
                 }) }}
               </a-typography-text>
             </a-flex>
           </template>
         </a-alert>
+
         <a-layout-content class="editor-canvas">
-          <VueFlow v-model="elements" :node-types="nodeTypes" :edges-updatable="true" @edge-update="onEdgeUpdate"
+          <VueFlow
+            v-model="elements"
+            :node-types="nodeTypes"
+            :edges-updatable="true"
+            @edge-update="onEdgeUpdate"
             @node-drag-start="onHistoryDragStart" @node-drag-stop="onHistoryDragStop"
             @selection-drag-start="onHistoryDragStart" @selection-drag-stop="onHistoryDragStop"
-            @edge-click="onEdgeClick" @edge-double-click="onEdgeDoubleClick" @pane-click="onPaneClick"
-            :snap-to-grid="true" :snap-grid="[20, 20]">
-            <MiniMap pannable :style="{ backgroundColor: 'var(--component-background)' }"
-              :maskColor="theme == 'default' ? 'rgb(240, 242, 243, 0.7)' : 'rgb(60, 60, 60, 0.7)'" />
+            @edge-click="onEdgeClick"
+            @edge-double-click="onEdgeDoubleClick"
+            @pane-click="onPaneClick"
+            :snap-to-grid="true"
+            :snap-grid="[20, 20]"
+          >
+            <MiniMap
+              pannable
+              :style="{ backgroundColor: 'var(--vv-bg-surface)' }"
+              :maskColor="theme == 'default' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(0, 0, 0, 0.45)'"
+            />
             <Controls />
-            <Background variant="dots" />
-            <a-flex align="center" justify="center" class="vue-flow-toolbar">
+            <Background
+              variant="dots"
+              :pattern-color="theme == 'default' ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)'"
+            />
+            <div class="vue-flow-toolbar">
               <IconButton :text="t('workspace.workflowEditor.undo')" type="text" :disabled="!canUndo" :aria-label="t('workspace.workflowEditor.undo')" @click="undo">
-                <template #icon><Undo /></template>
+                <template #icon><Undo :size="16" /></template>
               </IconButton>
               <IconButton :text="t('workspace.workflowEditor.redo')" type="text" :disabled="!canRedo" :aria-label="t('workspace.workflowEditor.redo')" @click="redo">
-                <template #icon><Redo /></template>
+                <template #icon><Redo :size="16" /></template>
               </IconButton>
-              <VueFlowStyleSettings v-model="vueFlowStyleSettings" @save=onVueFlowStyleSettingsSave />
+              <span class="toolbar-sep" aria-hidden="true" />
+              <VueFlowStyleSettings v-model="vueFlowStyleSettings" @save="onVueFlowStyleSettingsSave" />
               <IconButton :text="t('workspace.workflowEditor.layout_graph')" type="text" @click="layoutGraph('LR')">
-                <template #icon><LayoutFive /></template>
+                <template #icon><LayoutFive :size="16" /></template>
               </IconButton>
-            </a-flex>
+            </div>
           </VueFlow>
         </a-layout-content>
       </a-layout>
     </a-layout>
 
-    <UIDesign v-if="activeTab == 'ui_design'" v-model="currentWorkflow" />
+    <div v-if="activeTab == 'ui_design'" class="editor-ui-design custom-scrollbar">
+      <UIDesign v-model="currentWorkflow" />
+    </div>
   </div>
 </template>
 
@@ -1278,94 +1333,239 @@ const llmNodesCount = computed(() => {
   justify-content: center;
   align-items: center;
   height: 100vh;
+  background: var(--vv-bg-canvas);
 }
 
 .editor-container {
-  padding: 20px;
-  padding-bottom: 0;
-  background-color: var(--component-background);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--vv-bg-canvas);
+  color: var(--vv-text);
 }
 
-.editor-container .title-container {
+.title-container {
+  flex: 0 0 var(--vv-header-height, 56px);
+  height: var(--vv-header-height, 56px);
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  background: var(--vv-bg-surface);
+  border-bottom: 1px solid var(--vv-border);
+  z-index: 20;
+}
+
+.header-left {
   display: flex;
   align-items: center;
-  height: 40px;
-  padding-bottom: 20px;
-  border-bottom: var(--light-border);
+  gap: 10px;
+  min-width: 0;
 }
 
-.editor-container .title-container .title {
+.editor-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  background: transparent;
+  color: var(--vv-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .editor-back-btn:hover {
+    background: var(--vv-bg-hover);
+    color: var(--vv-text);
+    border-color: var(--vv-border-strong);
+  }
+}
+
+.header-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--vv-border);
+  flex-shrink: 0;
+}
+
+.title-container .title {
   white-space: nowrap;
-  font-size: 18px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--vv-text);
   margin-bottom: 0;
-  min-width: 200px;
+  min-width: 0;
 }
 
-.editor-container .ant-layout-sider {
-  height: calc(100vh - 40px - 40px);
+.header-center {
+  display: flex;
+  justify-content: center;
+}
+
+.header-right {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.editor-canvas-layout {
+  flex: 1;
+  min-height: 0;
+  height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-canvas);
+  overflow: hidden;
+}
+
+.editor-node-sider {
+  height: calc(100vh - var(--vv-header-height, 56px));
+  background: var(--vv-bg-surface) !important;
+  border-right: 1px solid var(--vv-border);
+}
+
+.node-palette-menu {
+  border-inline-end: none !important;
+  background: transparent !important;
 }
 
 .node-sidebar-tools {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  gap: 8px;
+  border-bottom: 1px solid var(--vv-border-subtle);
+}
+
+.node-filter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
 }
 
 .recent-node-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.recent-node-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vv-text-tertiary);
+}
+
+.recent-node-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .recent-node-tag {
+  margin: 0;
   cursor: pointer;
   user-select: none;
+  font-size: 11.5px;
+  background: var(--vv-bg-subtle);
+  color: var(--vv-text-secondary);
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .recent-node-tag:hover {
+    background: var(--vv-accent-soft);
+    color: var(--vv-accent-strong);
+  }
 }
 
 .empty-node-search-state {
-  padding: 16px 12px 0;
+  padding: 16px 12px;
+  text-align: center;
+}
+
+.collapse-button {
+  padding: 8px 10px 14px;
+}
+
+.editor-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--vv-bg-canvas);
+}
+
+.diagnosis-banner {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--vv-border);
 }
 
 .editor-canvas {
-  margin: 24px 16px 0;
-  overflow: initial;
-  background-color: var(--component-background);
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  position: relative;
+  background-color: var(--vv-bg-canvas);
+}
+
+.editor-ui-design {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 40px;
+  background: var(--vv-bg-canvas);
 }
 
 .workflow-info-editor {
-  padding: 16px 24px 40px;
-  background-color: var(--component-background);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 48px;
+  background-color: var(--vv-bg-canvas);
+}
+
+.info-container {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
 }
 
 .info-section {
-  margin-bottom: 24px;
-  padding: 24px;
-  background: #fff;
-  border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  transition: all 0.3s ease;
-
-  &:hover {
-    border-color: rgba(24, 144, 255, 0.2);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
-  }
+  padding: 20px 24px;
 }
 
 .section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 20px;
+  gap: 12px;
+  margin-bottom: 18px;
   padding-bottom: 12px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid var(--vv-border-subtle);
 }
 
 .section-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: #333;
+  color: var(--vv-text);
+}
+
+.section-meta {
+  font-size: 12.5px;
+  color: var(--vv-text-tertiary);
 }
 
 .section-actions {
@@ -1374,30 +1574,102 @@ const llmNodesCount = computed(() => {
   gap: 8px;
 }
 
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.stat-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--vv-bg-subtle);
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-sm);
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stat-card:hover {
+    border-color: var(--vv-border-strong);
+  }
+}
+
+.stat-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--vv-radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.node-icon {
+  background-color: var(--vv-accent-soft);
+  color: var(--vv-accent);
+}
+
+.edge-icon {
+  background-color: var(--vv-success-soft);
+  color: var(--vv-success);
+}
+
+.time-icon {
+  background-color: var(--vv-warning-soft);
+  color: var(--vv-warning);
+}
+
+.stat-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--vv-text);
+  line-height: 1.2;
+}
+
+.stat-label {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--vv-text-tertiary);
+}
+
+.fields-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
 .field-item {
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 .field-label {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   margin-bottom: 8px;
-  color: #333;
+  color: var(--vv-text);
 }
 
 .helper-text {
-  margin-top: 8px;
-  font-size: 13px;
-  color: rgba(0, 0, 0, 0.45);
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--vv-text-tertiary);
 }
 
-/* 预览相关样式 */
 .preview-container {
   min-height: 200px;
-  border: 1px dashed rgba(0, 0, 0, 0.1);
-  border-radius: 8px;
+  border: 1px dashed var(--vv-border-strong);
+  border-radius: var(--vv-radius-sm);
   overflow: hidden;
-  align-items: center;
+  background: var(--vv-bg-subtle);
 }
 
 .preview-image {
@@ -1409,132 +1681,120 @@ const llmNodesCount = computed(() => {
 .empty-preview {
   width: 100%;
   height: 200px;
-  background: rgba(0, 0, 0, 0.02);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(0, 0, 0, 0.25);
+  color: var(--vv-text-tertiary);
 }
 
 .empty-preview-content {
-  font-size: 14px;
+  font-size: 13px;
 }
 
-/* 统计卡片样式 */
-.stat-card {
-  display: flex;
-  align-items: center;
-  padding: 16px;
-  background: #fafafa;
-  border-radius: 8px;
-  transition: all 0.3s;
-
-  &:hover {
-    background: #f0f5ff;
-  }
-}
-
-.stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
-  margin-right: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.node-icon {
-  background-color: rgba(24, 144, 255, 0.1);
-}
-
-:deep(.node-icon svg) {
-  fill: #1890ff;
-  font-size: 24px;
-}
-
-.edge-icon {
-  background-color: rgba(82, 196, 26, 0.1);
-}
-
-.time-icon {
-  background-color: rgba(250, 140, 22, 0.1);
-}
-
-.stat-info {
-  display: flex;
-  flex-direction: column;
-}
-
-.stat-value {
-  font-size: 18px;
-  font-weight: 600;
-  color: #333;
-  line-height: 1.2;
-}
-
-.stat-label {
-  margin-top: 4px;
-  font-size: 12px;
-  color: rgba(0, 0, 0, 0.45);
-}
-
-.action-buttons {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-/* 针对上传区域的样式调整 */
 :deep(.upload-field-container) {
-  border: 2px dashed rgba(0, 0, 0, 0.1);
-  border-radius: 8px;
+  border: 1px dashed var(--vv-border-strong);
+  border-radius: var(--vv-radius-sm);
   padding: 16px;
-  background: rgba(0, 0, 0, 0.01);
-  transition: all 0.3s ease;
-
-  &:hover {
-    border-color: #1890ff;
-    background: rgba(24, 144, 255, 0.02);
-  }
+  background: var(--vv-bg-subtle);
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
-@media (max-width: 768px) {
-  .workflow-info-editor {
-    padding: 12px;
-  }
-
-  .info-section {
-    padding: 16px;
+@media (hover: hover) and (pointer: fine) {
+  :deep(.upload-field-container):hover {
+    border-color: var(--vv-accent);
+    background: var(--vv-accent-soft);
   }
 }
 
 .vue-flow-toolbar {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 12px;
+  right: 12px;
   z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--vv-bg-glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  box-shadow: var(--vv-shadow-sm);
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--vv-border);
+}
+
+@media (max-width: 768px) {
+  .title-container {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .workflow-info-editor {
+    padding: 16px 14px 36px;
+  }
+
+  .info-section {
+    padding: 16px;
+  }
+
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
 
 <style>
 .vue-flow .vue-flow__edge.selected path {
-  stroke: #28c5e5 !important;
-  stroke-width: 6 !important;
+  stroke: var(--vv-accent, #28c5e5) !important;
+  stroke-width: 5 !important;
 }
 
 .vue-flow .shadow-edge,
 .vue-flow .ignored-edge {
-  opacity: 0.5;
+  opacity: 0.45;
+}
+
+.vue-flow .vue-flow__minimap {
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  box-shadow: var(--vv-shadow-sm);
+  overflow: hidden;
+}
+
+.vue-flow .vue-flow__controls {
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-sm);
+  box-shadow: var(--vv-shadow-sm);
+  overflow: hidden;
+  background: var(--vv-bg-surface);
+}
+
+.vue-flow .vue-flow__controls-button {
+  background: var(--vv-bg-surface);
+  border-bottom: 1px solid var(--vv-border-subtle);
+  fill: var(--vv-text-secondary);
+  color: var(--vv-text-secondary);
+}
+
+.vue-flow .vue-flow__controls-button:hover {
+  background: var(--vv-bg-hover);
+  fill: var(--vv-text);
+  color: var(--vv-text);
 }
 
 .test-run-modal .ant-modal-body {
   height: 75vh;
   overflow-x: hidden;
-  overflow-y: scroll;
-  padding: 5px;
+  overflow-y: auto;
+  padding: 12px;
   display: flex;
   flex-direction: column;
 }
-
 </style>

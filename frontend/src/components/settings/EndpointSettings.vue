@@ -248,7 +248,7 @@ const availableModelsState = reactive({
           </a-button>
           <IconButton :text="t('common.delete')" class="endpoint-delete" :disabled="saving" @click="endpointFormRemove(index)">
             <template #icon>
-              <Delete fill="#ff4d4f" />
+              <Delete class="endpoint-delete-icon" />
             </template>
           </IconButton>
         </a-flex>
@@ -357,8 +357,13 @@ const availableModelsState = reactive({
   flex-shrink: 0;
 }
 
+.endpoint-delete-icon {
+  color: var(--vv-danger);
+}
+
 .endpoint-select[aria-pressed="true"] {
-  color: var(--color-primary);
-  background: var(--more-hover-background);
+  color: var(--vv-accent-strong);
+  background: var(--vv-accent-soft);
+  font-weight: 500;
 }
 </style>

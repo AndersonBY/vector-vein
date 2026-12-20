@@ -11,19 +11,16 @@ import { officialSiteAPI } from '@/api/remote'
 const { t } = useI18n()
 const router = useRouter()
 const tags = ref([])
-const tagsOptions = computed(() => {
-  let options = [{
+const tagsOptions = computed(() => [
+  {
     label: t('common.all_tags'),
     value: 'all',
-  }]
-  options = options.concat(tags.value.map(tag => {
-    return {
-      label: tag.title,
-      value: tag.tid,
-    }
-  }))
-  return options
-})
+  },
+  ...tags.value.map(tag => ({
+    label: tag.title,
+    value: tag.tid,
+  })),
+])
 
 onBeforeMount(async () => {
   const searchText = router.currentRoute.value.query.search_text
@@ -32,7 +29,7 @@ onBeforeMount(async () => {
     searchTextQuery = { search_text: searchText }
     workflowTemplates.searchText = searchText
   }
-  const [templates, tagsResponse] = await Promise.all([
+  const [, tagsResponse] = await Promise.all([
     workflowTemplates.load({ ...searchTextQuery }),
     officialSiteAPI('list_tags', {}),
   ])
@@ -52,9 +49,13 @@ const workflowTemplates = reactive({
     order: 'descend',
   },
   selectTag: 'all',
-  selectTagChange: async () => {
+  selectTagChange: async (value) => {
+    if (typeof value !== 'undefined') {
+      workflowTemplates.selectTag = value
+    }
     workflowTemplates.loading = true
     await workflowTemplates.load({
+      page: 1,
       tags: [workflowTemplates.selectTag],
     })
     workflowTemplates.loading = false
@@ -62,21 +63,21 @@ const workflowTemplates = reactive({
   handlePaginationChange: (page, pageSize) => {
     workflowTemplates.load({
       page_size: pageSize,
-      page: page,
+      page,
     })
   },
   searching: false,
   searchText: '',
   searchWorkflows: async () => {
     workflowTemplates.searching = true
-    await workflowTemplates.load({ search_text: workflowTemplates.searchText })
+    await workflowTemplates.load({ page: 1, search_text: workflowTemplates.searchText })
     workflowTemplates.searching = false
     await router.push({ query: { ...router.currentRoute.value.query, search_text: workflowTemplates.searchText } })
   },
   clearSearch: async () => {
     workflowTemplates.searching = true
     workflowTemplates.searchText = ''
-    await workflowTemplates.load({})
+    await workflowTemplates.load({ page: 1 })
     workflowTemplates.searching = false
     await router.push({ query: { ...router.currentRoute.value.query, search_text: undefined } })
   },
@@ -90,7 +91,7 @@ const workflowTemplates = reactive({
       sort_field: workflowTemplates.sorter.field,
       sort_order: workflowTemplates.sorter.order,
       tags: [workflowTemplates.selectTag],
-      ...params
+      ...params,
     })
     if (res.status == 200) {
       workflowTemplates.data = res.data.templates.map(item => {
@@ -105,7 +106,7 @@ const workflowTemplates = reactive({
     workflowTemplates.pageSize = res.data.page_size
     workflowTemplates.current = res.data.page
     workflowTemplates.loading = false
-  }
+  },
 })
 
 const navigateToTemplate = async (tid) => {
@@ -114,61 +115,143 @@ const navigateToTemplate = async (tid) => {
 </script>
 
 <template>
-  <a-flex vertical gap="middle">
+  <div class="templates-market">
+    <div class="templates-toolbar">
+      <InputSearch
+        v-model="workflowTemplates.searchText"
+        @search="workflowTemplates.searchWorkflows"
+        @clear-search="workflowTemplates.clearSearch"
+      />
+      <a-select
+        v-if="tagsOptions.length > 10"
+        v-model:value="workflowTemplates.selectTag"
+        class="tag-select"
+        :options="tagsOptions"
+        @change="workflowTemplates.selectTagChange"
+      />
+    </div>
 
-    <a-flex justify="space-between">
-      <InputSearch v-model="workflowTemplates.searchText" @search="workflowTemplates.searchWorkflows"
-        @clear-search="workflowTemplates.clearSearch" />
-      <a-select v-model:value="workflowTemplates.selectTag" style="width: 200px" :options="tagsOptions"
-        @change="workflowTemplates.selectTagChange"></a-select>
-    </a-flex>
+    <div
+      v-if="tagsOptions.length > 1 && tagsOptions.length <= 10"
+      class="tag-filter-bar"
+      role="group"
+      :aria-label="t('workspace.workflowSpaceMain.tags_filter')"
+    >
+      <button
+        v-for="option in tagsOptions"
+        :key="option.value"
+        type="button"
+        class="tag-filter-pill vv-pressable"
+        :class="{ 'is-active': workflowTemplates.selectTag === option.value }"
+        @click="workflowTemplates.selectTagChange(option.value)"
+      >
+        {{ option.label }}
+      </button>
+    </div>
 
     <a-spin :spinning="workflowTemplates.loading">
-      <a-row :gutter="[16, 16]">
-        <a-col :xl="6" :lg="8" :md="8" :sm="12" :xs="24" v-for="(template, index) in workflowTemplates.data"
-          :key="template.tid" @click="navigateToTemplate(template.tid)">
-          <WorkflowCard :id="template.tid" :title="template.title" :tags="template.tags" :images="template.images"
-            :brief="template.brief" :author="template.user" :forks="false" />
-        </a-col>
-        <a-col :span="24">
-          <a-flex justify="flex-end">
-            <a-pagination v-model:current="workflowTemplates.current" v-model:pageSize="workflowTemplates.pageSize"
-              :total="workflowTemplates.total" :hideOnSinglePage="true" show-less-items
-              @change="workflowTemplates.handlePaginationChange" />
-          </a-flex>
-        </a-col>
-      </a-row>
-    </a-spin>
+      <div v-if="workflowTemplates.data.length > 0" class="templates-grid">
+        <div
+          v-for="template in workflowTemplates.data"
+          :key="template.tid"
+          class="template-card-item"
+          role="button"
+          tabindex="0"
+          @click="navigateToTemplate(template.tid)"
+          @keydown.enter.prevent="navigateToTemplate(template.tid)"
+        >
+          <WorkflowCard
+            :id="template.tid"
+            :title="template.title"
+            :tags="template.tags"
+            :images="template.images"
+            :brief="template.brief"
+            :author="template.user"
+            :forks="false"
+          />
+        </div>
+      </div>
 
-  </a-flex>
-  <a-divider />
+      <div v-if="workflowTemplates.total > workflowTemplates.pageSize" class="pagination-row">
+        <a-pagination
+          v-model:current="workflowTemplates.current"
+          v-model:pageSize="workflowTemplates.pageSize"
+          :total="workflowTemplates.total"
+          :hideOnSinglePage="true"
+          show-less-items
+          @change="workflowTemplates.handlePaginationChange"
+        />
+      </div>
+    </a-spin>
+  </div>
 </template>
 
-<style>
-.template-card {
-  height: 335px;
-}
-
-.template-card .template-card-title-container {
-  margin-top: 10px;
-  margin-bottom: 10px;
-}
-
-.template-card .ant-card-body {
-  height: 250px;
-}
-
-.template-card .ant-card-body .markdown-body {
-  height: 100%;
-  overflow-y: scroll;
-}
-</style>
-
-
 <style scoped>
-.card-image {
-  width: 100%;
-  height: 202px;
-  object-fit: cover;
+.templates-market {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.templates-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.tag-select {
+  width: 200px;
+}
+
+.tag-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-filter-pill {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-bg-surface);
+  color: var(--vv-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tag-filter-pill:hover:not(.is-active) {
+    border-color: var(--vv-border-strong);
+    color: var(--vv-text);
+    background: var(--vv-bg-hover);
+  }
+}
+
+.tag-filter-pill.is-active {
+  border-color: var(--vv-accent);
+  background: var(--vv-accent-soft);
+  color: var(--vv-accent-strong);
+}
+
+.templates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.template-card-item {
+  height: 100%;
+  border-radius: var(--vv-radius-md);
+}
+
+.pagination-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
 }
 </style>

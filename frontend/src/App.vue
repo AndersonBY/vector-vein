@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeMount, h } from 'vue'
+import { computed, onBeforeMount, watch, h } from 'vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import enUS from 'ant-design-vue/es/locale/en_US'
 import { theme, Spin } from 'ant-design-vue'
@@ -7,8 +7,9 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from "vue-router"
 import { storeToRefs } from 'pinia'
 import { useUserSettingsStore } from '@/stores/userSettings'
-import { initTheme } from '@/utils/theme'
+import { initTheme, setTheme } from '@/utils/theme'
 import LoadingElement from "@/components/LoadingElement.vue"
+import DesktopCloseModal from "@/components/DesktopCloseModal.vue"
 
 const { locale } = useI18n({ useScope: "global" })
 const router = useRouter()
@@ -31,6 +32,10 @@ onBeforeMount(async () => {
   window.router = router
 })
 
+watch(userTheme, (nextTheme) => {
+  setTheme(nextTheme)
+})
+
 const antDesignLocale = computed(() => {
   const languageMap = {
     'zh-CN': zhCN,
@@ -46,14 +51,23 @@ const themeMap = {
 }
 
 const customTheme = computed(() => {
+  const isDark = userTheme.value === 'dark'
   return {
     token: {
-      colorPrimary: '#28c5e5',
-      colorLink: '#28c5e5',
-      colorTextBase: userTheme.value == 'default' ? '#1d1d1f' : '#fff',
+      colorPrimary: isDark ? '#28c5e5' : '#0ea5c6',
+      colorLink: isDark ? '#28c5e5' : '#0ea5c6',
+      colorLinkHover: isDark ? '#58d5ee' : '#0284a8',
+      colorTextBase: isDark ? '#f1f5f9' : '#0f172a',
+      colorBgContainer: isDark ? '#13171d' : '#ffffff',
+      colorBgElevated: isDark ? '#191f27' : '#ffffff',
+      colorBgLayout: isDark ? '#0d1014' : '#f6f8fa',
+      colorBorder: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.12)',
+      colorBorderSecondary: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)',
       borderRadius: 8,
+      controlHeight: 34,
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Roboto, sans-serif",
     },
-    algorithm: themeMap[userTheme.value],
+    algorithm: themeMap[userTheme.value] || theme.defaultAlgorithm,
   }
 })
 
@@ -65,51 +79,22 @@ Spin.setDefaultIndicator({
 <template>
   <a-config-provider :locale="antDesignLocale" :theme="customTheme">
     <router-view :class="`theme-${userTheme}`" />
+    <DesktopCloseModal />
   </a-config-provider>
 </template>
 
 <style>
-:root .theme-default {
-  --color-primary: #28c5e5;
-  --component-background: #fff;
-  --gray-background: #f5f5f5;
-  --border-color: 1px solid #33333322;
-  --light-border: 1px solid #f0f0f0;
-  --site-text-color: rgba(0, 0, 0, 0.88);
-  --site-secondary-text-color: rgba(0, 0, 0, 0.45);
-  --site-light-text-color: #6d6d6d;
-  --card-background: #fff;
-  --card-box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-  --card-hover-box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-  --more-hover-background: #f5f5f5;
-}
-
-:root .theme-dark {
-  --color-primary: #28c5e5;
-  --component-background: #141414;
-  --gray-background: #1a1a1a;
-  --border-color: 1px solid #ffffff22;
-  --light-border: 1px solid #1a1a1a;
-  --site-text-color: rgba(255, 255, 255, 0.85);
-  --site-secondary-text-color: rgba(255, 255, 255, 0.61);
-  --site-light-text-color: #c7c7c7;
-  --card-background: #141414;
-  --card-box-shadow: 0 2px 8px rgba(128, 127, 127, 0.274);
-  --card-hover-box-shadow: 0 4px 12px rgba(128, 127, 127, 0.274);
-  --more-hover-background: #252525;
-}
-
 .theme-dark .ant-menu.ant-menu-dark,
 .theme-dark .ant-layout .ant-layout-sider {
-  background-color: var(--component-background);
+  background-color: var(--vv-bg-surface);
 }
 
 .ant-tour.ant-tour-primary .ant-tour-inner {
-  background-color: #007de4;
+  background-color: #0284a8;
 }
 
 .ant-tour.ant-tour-primary .ant-tour-arrow::before {
-  background: #007de4;
+  background: #0284a8;
 }
 
 .ant-popover-inner-content p:last-child {
@@ -127,8 +112,8 @@ Spin.setDefaultIndicator({
 }
 
 .custom-hljs .hljs {
-  background: #23241f;
-  color: #f8f8f2;
+  background: #161b22;
+  color: #e6edf3;
 }
 
 .markdown-body .highlight pre,
@@ -137,8 +122,8 @@ Spin.setDefaultIndicator({
 }
 
 .markdown {
-  line-height: 2;
-  font-size: 1.015rem;
+  line-height: 1.85;
+  font-size: 0.96rem;
 }
 
 .markdown-body {
@@ -146,11 +131,13 @@ Spin.setDefaultIndicator({
 }
 
 .markdown-body .code-block .header {
-  background-color: #343541;
+  background-color: #1c222b;
   display: flex;
   justify-content: space-between;
-  color: #d9d9e3;
-  padding: 8px 16px;
+  color: #cbd5e1;
+  padding: 8px 14px;
+  border-top-left-radius: var(--vv-radius-sm);
+  border-top-right-radius: var(--vv-radius-sm);
 }
 
 .markdown-body .code-block .header .copy-container .ant-typography {
@@ -162,7 +149,7 @@ Spin.setDefaultIndicator({
 }
 
 .markdown-body .code-block .ant-typography-copy {
-  color: #fff;
+  color: #e2e8f0;
 }
 
 .slick-dots {
@@ -171,7 +158,7 @@ Spin.setDefaultIndicator({
 }
 
 .slick-slide img {
-  border: 5px solid #fff;
+  border: 4px solid var(--vv-bg-surface);
   display: block;
   margin: auto;
   max-width: 80%;
@@ -202,10 +189,6 @@ Spin.setDefaultIndicator({
   filter: grayscale(0%);
 }
 
-body {
-  margin: 0;
-}
-
 .no-header-bottom-line.ant-card>.ant-card-head {
   border-bottom: none;
 }
@@ -216,7 +199,6 @@ body {
 
 .ant-btn>.vv-icon+span,
 .ant-btn>span+.vv-icon {
-  margin-inline-start: 8px;
+  margin-inline-start: 6px;
 }
-
 </style>
