@@ -7,7 +7,9 @@
 /log/
 
 # Local upgrade recovery archives and their bookkeeping.
+/backups/
 *-backup-before-v1.0.0-*.zip
+.data-v1-upgrade-backup.lock
 .*-v1-upgrade-backup.lock
 .v1-upgrade-backup.json
 .v1-backup-*/

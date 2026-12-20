@@ -22,6 +22,8 @@ class UpgradeBackupError(RuntimeError):
 
 
 MARKER = ".v1-upgrade-backup.json"
+BACKUP_DIR = "backups"
+MAX_BACKUPS = 5
 TIMEOUT = 30.0
 CHUNK = 1024 * 1024
 MIGRATION = "006_remove_conversation_agent"
@@ -212,6 +214,38 @@ def _manifest(root, entries):
     }
 
 
+def _backup_pattern(root_name: str) -> str:
+    return re.escape(root_name) + r"-backup-before-v1\.0\.0-\d{8}T\d{12}Z-[0-9a-f]{32}\.zip"
+
+
+def _backups_dir(root: Path) -> Path:
+    return root.parent / BACKUP_DIR
+
+
+def _prune_backups(backups_dir: Path, root_name: str, active_name: str) -> None:
+    if MAX_BACKUPS < 1 or not backups_dir.exists():
+        return
+    _plain(backups_dir)
+    pattern = re.compile(_backup_pattern(root_name))
+    matched: list[Path] = []
+    for item in backups_dir.iterdir():
+        if not pattern.fullmatch(item.name):
+            continue
+        info = _plain(item)
+        if stat.S_ISREG(info.st_mode):
+            matched.append(item)
+    matched.sort(key=lambda p: p.name)
+    keep = {p.name for p in matched[-MAX_BACKUPS:]}
+    keep.add(active_name)
+    if len(keep) > MAX_BACKUPS:
+        removable = sorted(keep - {active_name})
+        while len(keep) > MAX_BACKUPS and removable:
+            keep.remove(removable.pop(0))
+    for item in matched:
+        if item.name not in keep:
+            item.unlink()
+
+
 def _reuse(root):
     marker = root / MARKER
     if not marker.exists():
@@ -222,12 +256,16 @@ def _reuse(root):
             return None
         data = json.loads(marker.read_text(encoding="utf-8"))
         name = data["backup"]
-        pattern = re.escape(root.name) + r"-backup-before-v1\.0\.0-\d{8}T\d{12}Z-[0-9a-f]{32}\.zip"
+        pattern = _backup_pattern(root.name)
         if data["version"] != "1.0.0" or not isinstance(name, str) or not re.fullmatch(pattern, name):
             return None
         if data.get("source_manifest") != _manifest(root, _inventory(root)):
             return None
-        path = root.parent / name
+        backups_dir = _backups_dir(root)
+        if not backups_dir.exists():
+            return None
+        _ancestors(backups_dir)
+        path = backups_dir / name
         _verify(path)
         if _hash(path) == data["sha256"]:
             return path
@@ -249,11 +287,19 @@ def _create(root, database_path):
         raise UpgradeBackupError("Upgrade stopped: the configured database is not readable SQLite.")
     sidecars = {Path(str(path) + suffix) for path in databases
                 for suffix in ("-wal", "-shm", "-journal")}
+    backups_dir = _backups_dir(root)
+    if backups_dir.exists() or backups_dir.is_symlink():
+        info = _plain(backups_dir)
+        if not stat.S_ISDIR(info.st_mode):
+            raise UpgradeBackupError("Upgrade stopped: backups location is not a directory.")
+    else:
+        backups_dir.mkdir()
+    _ancestors(backups_dir)
     name = (f"{root.name}-backup-before-v1.0.0-"
             f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}-{uuid4().hex}.zip")
-    final = root.parent / name
+    final = backups_dir / name
     # All temporary files are outside the archived directory.
-    with tempfile.TemporaryDirectory(prefix=".v1-backup-", dir=root.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".v1-backup-", dir=backups_dir) as temporary:
         temporary = Path(temporary)
         partial = temporary / (name + ".partial")
         with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
@@ -293,6 +339,7 @@ def _create(root, database_path):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(marker_temp, root / MARKER)
+    _prune_backups(backups_dir, root.name, name)
     return final
 
 

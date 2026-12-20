@@ -43,7 +43,7 @@ def test_whole_custom_directory_and_all_sqlite_snapshots(tmp_path):
         connection.execute("CREATE TABLE chunks (text TEXT)")
         connection.execute("INSERT INTO chunks VALUES ('synthetic knowledge')")
     result = backup.ensure_v1_upgrade_backup(database)
-    assert result.parent == tmp_path
+    assert result.parent == tmp_path / "backups"
     assert result.name.startswith("custom-store-backup-before-v1.0.0-")
     with zipfile.ZipFile(result) as archive:
         assert archive.testzip() is None
@@ -57,7 +57,7 @@ def test_whole_custom_directory_and_all_sqlite_snapshots(tmp_path):
     marker = json.loads((root / backup.MARKER).read_text())
     assert marker["sha256"] == backup._hash(result)
     assert backup.ensure_v1_upgrade_backup(database) == result
-    assert len(list(tmp_path.glob("*.zip"))) == 1
+    assert len(list((tmp_path / "backups").glob("*.zip"))) == 1
 
 
 def test_zip_preserves_source_times_and_modes_including_sqlite_snapshot(tmp_path):
@@ -235,8 +235,8 @@ def test_failure_preserves_source_and_creates_no_marker(tmp_path, monkeypatch, f
         backup.ensure_v1_upgrade_backup(database)
     assert "synthetic secret" not in str(error.value)
     assert original == {p.name: p.read_bytes() for p in root.iterdir()}
-    assert not list(tmp_path.glob("*.zip"))
-    assert not list(tmp_path.glob(".v1-backup-*"))
+    assert not list(tmp_path.rglob("*.zip"))
+    assert not list(tmp_path.rglob(".v1-backup-*"))
 
 
 def test_source_change_aborts(tmp_path, monkeypatch):
@@ -251,7 +251,7 @@ def test_source_change_aborts(tmp_path, monkeypatch):
     with pytest.raises(backup.UpgradeBackupError):
         backup.ensure_v1_upgrade_backup(database)
     assert not (root / backup.MARKER).exists()
-    assert not list(tmp_path.glob("*.zip"))
+    assert not list(tmp_path.rglob("*.zip"))
 
 
 @pytest.mark.parametrize("location", ["file", "directory", "root", "marker"])
@@ -282,7 +282,7 @@ def test_concurrent_processes_reuse_one_archive(tmp_path):
         futures = [executor.submit(run_backup, str(database.database)) for _ in range(2)]
         results = [future.result(timeout=45) for future in futures]
     assert results[0] == results[1]
-    assert len(list(tmp_path.glob("*.zip"))) == 1
+    assert len(list((tmp_path / "backups").glob("*.zip"))) == 1
 
 
 def test_busy_sqlite_has_bounded_timeout(tmp_path, monkeypatch):
@@ -369,6 +369,7 @@ def test_archive_target_never_overwrites_existing_path(tmp_path, monkeypatch):
     original = backup._publish
     occupied = []
     def race(source, target):
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
         Path(target).write_bytes(b"preexisting archive must survive")
         occupied.append(Path(target))
         original(source, target)
@@ -386,7 +387,7 @@ def test_corrupt_sqlite_snapshot_fails_integrity_check(tmp_path):
     with pytest.raises(backup.UpgradeBackupError):
         backup.ensure_v1_upgrade_backup(database)
     assert not (root / backup.MARKER).exists()
-    assert not list(tmp_path.glob("*.zip"))
+    assert not list(tmp_path.rglob("*.zip"))
 
 
 def test_missing_data_directory_is_fresh_without_creating_it(tmp_path):
@@ -453,7 +454,7 @@ def test_workspace_wrapper_reads_config_without_application_imports(tmp_path, mo
         return original_import(name, *args, **kwargs)
     monkeypatch.setattr(builtins, "__import__", guarded_import)
     result = backup.ensure_workspace_v1_upgrade_backup(tmp_path)
-    assert result.parent == tmp_path
+    assert result.parent == tmp_path / "backups"
     assert config_path.read_text(encoding="utf-8") == original
     with zipfile.ZipFile(result) as archive:
         assert f"{root.name}/my_database.db" in archive.namelist()
@@ -559,3 +560,18 @@ def test_windows_rename_refuses_existing_destination_without_hardlinks(tmp_path,
         backup._publish(partial, final)
     assert final.read_bytes() == b"existing archive"
     assert partial.read_bytes() == b"new archive"
+
+
+def test_retention_caps_backups_at_max_five(tmp_path):
+    root, database = old_database(tmp_path)
+    attachment = root / "mutating.txt"
+    created = []
+    for index in range(7):
+        attachment.write_text(f"revision-{index}", encoding="utf-8")
+        created.append(backup.ensure_v1_upgrade_backup(database))
+    backups_dir = tmp_path / "backups"
+    remaining = sorted(backups_dir.glob("*.zip"), key=lambda p: p.name)
+    assert len(remaining) == backup.MAX_BACKUPS == 5
+    assert remaining == created[-5:]
+    assert created[-1].is_file()
+    assert backup.ensure_v1_upgrade_backup(database) == created[-1]
