@@ -12,6 +12,12 @@ from knowledge_base.query import INVALID_QUERY_MESSAGE, validate_query
 
 
 class NoVectors:
+    def delete_document(self, kb_id, document_id):
+        pass
+
+    def delete_base(self, kb_id):
+        pass
+
     def close(self):
         pass
 

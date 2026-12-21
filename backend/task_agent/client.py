@@ -29,9 +29,10 @@ def app_server_command(workspace: Path) -> list[str]:
 
 
 class AppServerProcess:
-    def __init__(self, workspace: Path, *, timeout: float = 30, command: list[str] | None = None):
+    def __init__(self, workspace: Path, *, timeout: float = 60, command: list[str] | None = None):
         self.workspace = workspace.resolve()
         self.timeout = timeout
+        self._custom_command = command is not None
         self.command = command or app_server_command(self.workspace)
         self.process: subprocess.Popen[str] | None = None
         self._protocol_version = ""
@@ -112,6 +113,7 @@ class AppServerProcess:
                 live = self._live.get(tid)
                 if live and live.get("turn_id") == turn:
                     live["reasoning_active"] = False
+                    live["reasoning_complete"] = True
             elif message["method"] == "item/reasoning/delta":
                 self._append_live(tid, params.get("turnId"), "reasoning", params.get("delta", ""), params=params)
             elif message["method"] == "item/started" and params.get("type") == "reasoning":
@@ -124,16 +126,18 @@ class AppServerProcess:
                 else:
                     live["reasoning_complete"] = False
                     live["reasoning_active"] = True
-            elif message["method"] == "item/started" and params.get("type") in {"toolCall", "modelCall"}:
+            elif message["method"] == "item/started" and params.get("type") in {"toolCall", "modelCall", "agentMessage"}:
                 live = self._live.get(tid)
                 if live and live.get("turn_id") == params.get("turnId"):
                     live["reasoning_active"] = False
+                    if params.get("type") in {"toolCall", "agentMessage"}:
+                        live["reasoning_complete"] = True
                     live["updated_at"] = time.time()
             elif message["method"] == "item/completed" and params.get("type") == "reasoning":
                 live = self._live.get(tid)
                 if live and live.get("turn_id") == params.get("turnId"):
                     live["reasoning_complete"] = True
-                    live["reasoning_active"] = True
+                    live["reasoning_active"] = False
                     live["updated_at"] = time.time()
             elif message["method"] == "turn/completed":
                 self._live.pop(tid, None)
@@ -144,9 +148,14 @@ class AppServerProcess:
                 return self.status()
             self._stop()
             self.workspace.mkdir(parents=True, exist_ok=True)
+            child_env = dict(os.environ)
+            if not self._custom_command:
+                from .workflow_bridge import workflow_bridge_env
+                child_env.update(workflow_bridge_env())
             self.process = subprocess.Popen(
                 self.command,
                 cwd=self.workspace,
+                env=child_env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

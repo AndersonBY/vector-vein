@@ -1,21 +1,23 @@
 import sqlite3
+import sys
 
 from api.utils import JResponse
 from task_agent.client import TaskAgentError
-from task_agent.config import ConfigError
-from task_agent.service import TaskConflict, required_id, task_agent_service
+from task_agent.service import TaskAgentService, TaskConflict, required_id, task_agent_service
 from task_agent import files
 from task_agent.projects import ProjectError
 from task_agent.deletion import DeletionConflict
-from task_agent.skills import SkillLibraryError
-from task_agent.mcp_library import MCPLibraryError
-from task_agent.scheduler import ScheduleError
 from utilities.attachment_preview import AttachmentPreviewError
 
 _SAFE_MCP_DETAIL_KEYS = {"count", "limit", "bytes", "pages", "tool_name", "namespaced_name", "reason", "issues", "status_code"}
 
 
-def _serialize_skill_error(error: SkillLibraryError) -> dict:
+def _loaded_error(module_name: str, attr: str):
+    module = sys.modules.get(module_name)
+    return getattr(module, attr, None) if module is not None else None
+
+
+def _serialize_skill_error(error) -> dict:
     payload = {
         "kind": "skills",
         "code": error.code,
@@ -26,7 +28,7 @@ def _serialize_skill_error(error: SkillLibraryError) -> dict:
     return payload
 
 
-def _serialize_mcp_error(error: MCPLibraryError) -> dict:
+def _serialize_mcp_error(error) -> dict:
     payload = {
         "kind": "mcp",
         "code": error.code,
@@ -48,19 +50,8 @@ def _call(operation, *, deletion: bool = False):
         return JResponse(status=409, msg="Task deletion blocked", data={"deletion_error": error.code})
     except TaskConflict as error:
         return JResponse(status=409, msg=str(error))
-    except ScheduleError as error:
-        return JResponse(status=409, msg="Schedule request could not be applied", data={"schedule_error": {"code": error.code}})
-    except SkillLibraryError as error:
-        return JResponse(status=400, msg=error.message, data={"integration_error": _serialize_skill_error(error)})
-    except MCPLibraryError as error:
-        return JResponse(status=400, msg=error.message, data={"integration_error": _serialize_mcp_error(error)})
-    except ConfigError as error:
-        from task_agent.model_errors import configuration_failure
-        return JResponse(status=400, msg="Invalid model configuration", data={"model_failure": configuration_failure(error)})
     except ProjectError as error:
         return JResponse(status=400, msg="Project folders unavailable", data={"project_error": error.code})
-    except (TypeError, ValueError, AttachmentPreviewError):
-        return JResponse(status=400, msg="Invalid task request")
     except TaskAgentError as error:
         if error.code == -32028:
             return JResponse(status=409, msg="Context changed. Refresh before compacting.", data={"context_error": "context_changed"})
@@ -73,6 +64,23 @@ def _call(operation, *, deletion: bool = False):
         if deletion:
             return JResponse(status=503, msg="Task history unavailable", data={"deletion_error": "failed"})
         return JResponse(status=503, msg="Task data unavailable")
+    except Exception as error:
+        schedule_error = _loaded_error("task_agent.scheduler", "ScheduleError")
+        if schedule_error is not None and isinstance(error, schedule_error):
+            return JResponse(status=409, msg="Schedule request could not be applied", data={"schedule_error": {"code": error.code}})
+        skill_error = _loaded_error("task_agent.skills", "SkillLibraryError")
+        if skill_error is not None and isinstance(error, skill_error):
+            return JResponse(status=400, msg=error.message, data={"integration_error": _serialize_skill_error(error)})
+        mcp_error = _loaded_error("task_agent.mcp_library", "MCPLibraryError")
+        if mcp_error is not None and isinstance(error, mcp_error):
+            return JResponse(status=400, msg=error.message, data={"integration_error": _serialize_mcp_error(error)})
+        config_error = _loaded_error("vv_agent.config", "ConfigError") or _loaded_error("task_agent.config", "ConfigError")
+        if config_error is not None and isinstance(error, config_error):
+            from task_agent.model_errors import configuration_failure
+            return JResponse(status=400, msg="Invalid model configuration", data={"model_failure": configuration_failure(error)})
+        if isinstance(error, (TypeError, ValueError, AttachmentPreviewError)):
+            return JResponse(status=400, msg="Invalid task request")
+        raise
 
 
 class TaskAgentAPI:
@@ -193,10 +201,15 @@ class TaskAgentAPI:
 
     def profiles(self, payload):
         from task_agent.permissions import preferred_permission_mode
-        return _call(lambda: {
-            "agents": task_agent_service().list_profiles(),
-            "preferred_permission_mode": preferred_permission_mode(),
-        })
+        def operation():
+            service = task_agent_service()
+            if isinstance(service, TaskAgentService):
+                service.warm_up()
+            return {
+                "agents": service.list_profiles(),
+                "preferred_permission_mode": preferred_permission_mode(),
+            }
+        return _call(operation)
 
     def set_permission_preference(self, payload):
         from task_agent.permissions import save_preferred_permission_mode

@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import TYPE_CHECKING
 
 from vv_agent.config import ConfigError, EndpointConfig, EndpointOption, ResolvedModelConfig, resolve_model_endpoint
-from vv_agent.llm.vv_llm_client import EndpointTarget, VvLlmClient
 from vv_agent.model import ModelError, ModelRef
 from vv_agent.model_settings import ModelSettings
 
 from utilities.config import Settings
+
+if TYPE_CHECKING:
+    from vv_agent.llm.vv_llm_client import VvLlmClient
 
 MAX_CYCLE_LIMIT = 2**32 - 1
 
@@ -153,6 +156,7 @@ class DesktopModelProvider:
         return resolve_snapshot(matches[0], settings)
 
     def client(self, resolved: ResolvedModelConfig) -> VvLlmClient:
+        from vv_agent.llm.vv_llm_client import EndpointTarget
         from .model_errors import DiagnosticLlmClient
         return DiagnosticLlmClient(
             on_failure=self.on_failure,

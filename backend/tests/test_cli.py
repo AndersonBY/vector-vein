@@ -90,7 +90,7 @@ def test_cli_upgrade_backs_up_before_settings_normalization_and_reuses_on_restar
         database.close()
     (data / "attachment.txt").write_text("original attachment", encoding="utf-8")
     command(workspace, "init")
-    backups = sorted(workspace.glob("*.zip"))
+    backups = sorted((workspace / "backups").glob("*.zip"))
     assert backups
     preserved_original = False
     for index, path in enumerate(backups):
@@ -107,4 +107,4 @@ def test_cli_upgrade_backs_up_before_settings_normalization_and_reuses_on_restar
         assert not current.execute("SELECT name FROM sqlite_master WHERE name='message'").fetchall()
         assert current.execute("SELECT name FROM migratehistory WHERE name='006_remove_conversation_agent'").fetchone()
     command(workspace, "init")
-    assert sorted(workspace.glob("*.zip")) == backups
+    assert sorted((workspace / "backups").glob("*.zip")) == backups

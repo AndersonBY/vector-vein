@@ -7,19 +7,35 @@ import re
 import shutil
 import threading
 import uuid
+from functools import lru_cache
 from importlib.metadata import version
 from pathlib import Path
 
 from .client import AppServerProcess, TaskAgentError
-from .config import MAX_CYCLE_LIMIT, build_model_snapshot, current_llm_settings
 from .projection import build_timeline, durable_reasoning_events
 from .timing import build_timing
 from .store import BusinessStore, now
 from .permissions import validate_permission_mode
 
+MAX_CYCLE_LIMIT = 2**32 - 1
 CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 ACTIVE_STATUSES = {"PENDING", "PROCESSING"}
 DEFAULT_PROFILE = {"agent_id": "general", "name": "", "description": "", "instructions": "", "max_cycles": 0, "allow_file_writes": True, "allow_shell": True, "shell": "auto", "allow_sub_agents": True, "permission_mode": "auto", "workflow_ids": [], "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": []}
+
+
+@lru_cache(maxsize=1)
+def _engine_version() -> str:
+    return version("vv-agent")
+
+
+def current_llm_settings() -> dict:
+    from .config import current_llm_settings as _current_llm_settings
+    return _current_llm_settings()
+
+
+def build_model_snapshot(settings: dict, provider: str, model: str, reasoning_effort: str = "default") -> dict:
+    from .config import build_model_snapshot as _build_model_snapshot
+    return _build_model_snapshot(settings, provider, model, reasoning_effort)
 
 
 class TaskConflict(RuntimeError):
@@ -59,6 +75,7 @@ class TaskAgentService:
         self._pending_starts = {}
         self._start_queue = queue.Queue()
         self._start_worker = None
+        self._warmup_started = False
 
     @property
     def scheduler(self):
@@ -106,9 +123,34 @@ class TaskAgentService:
                 self._worker = threading.Thread(target=self._watch, daemon=True, name="task-agent-projection")
                 self._worker.start()
 
+    def warm_up(self) -> None:
+        if self._closed.is_set():
+            return
+        with self._lock:
+            if self._warmup_started:
+                return
+            self._warmup_started = True
+
+        def _run():
+            try:
+                if self._closed.is_set():
+                    return
+                from . import config as _config  # noqa: F401
+                from . import host as _host  # noqa: F401
+                if self._closed.is_set():
+                    return
+                self.process.start()
+                if self._closed.is_set():
+                    self.process.stop()
+            except Exception:
+                with self._lock:
+                    self._warmup_started = False
+
+        threading.Thread(target=_run, daemon=True, name="task-agent-warmup").start()
+
     def status(self) -> dict:
         self._start_watching()
-        return {**self.process.start(), "engine_version": version("vv-agent"), "contract_version": "45.0.0", "session_store": "sqlite"}
+        return {**self.process.start(), "engine_version": _engine_version(), "contract_version": "45.0.0", "session_store": "sqlite"}
 
     def stop(self) -> None:
         self._closed.set()
@@ -377,7 +419,7 @@ class TaskAgentService:
             snapshot["agent_profile"] = profile
             from .host import command_shell
             snapshot["command_shell"] = command_shell(profile)
-            snapshot["engine_version"] = version("vv-agent")
+            snapshot["engine_version"] = _engine_version()
             snapshot["session_format"] = "S1"
             turn_input_id = required_id(payload.get("turn_input_id") or f"turn_{uuid.uuid4().hex}", "turn ID")
             workspace = Path(project["roots"][0]) if project else self._task_workspace(tid)

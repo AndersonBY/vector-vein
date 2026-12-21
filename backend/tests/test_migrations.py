@@ -86,7 +86,7 @@ def test_conversation_removal_deletes_history_and_preserves_other_workspaces(tmp
             cache.set("workflow:record:" + identities["WEB"], "retained")
             cache.set("task-agent-test", "retained")
         Router(database, migrate_dir=MIGRATIONS).run()
-        backups = list(tmp_path.glob("*.zip"))
+        backups = list((tmp_path / "backups").glob("*.zip"))
         assert len(backups) == 1
         with zipfile.ZipFile(backups[0]) as archive:
             assert archive.read("data/attachments/chat.txt") == b"legacy attachment"
@@ -108,7 +108,7 @@ def test_conversation_removal_deletes_history_and_preserves_other_workspaces(tmp
         with Cache(data_path / "cache") as cache:
             assert set(cache) == {"workflow:record:" + identities["WEB"], "task-agent-test"}
         assert Router(database, migrate_dir=MIGRATIONS).run() == []
-        assert list(tmp_path.glob("*.zip")) == backups
+        assert list((tmp_path / "backups").glob("*.zip")) == backups
     finally:
         database.close()
 
