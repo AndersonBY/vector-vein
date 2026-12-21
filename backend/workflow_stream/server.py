@@ -20,6 +20,7 @@ class WebSocketServer:
         self.server = None
         self.thread = None
         self.loop = None
+        self._stopping = False
         self.handlers = {
             "/ws/workflow_node": self.handle_workflow_node,
         }
@@ -56,7 +57,7 @@ class WebSocketServer:
         current_length = len(data_queue)
 
         start_time = time.time()
-        while time.time() - start_time < 3 * 60:
+        while not self._stopping and time.time() - start_time < 3 * 60:
             latest_data_queue = cache.get(queue_key, [])
             assert isinstance(latest_data_queue, list)
             while len(latest_data_queue) > current_length:
@@ -68,6 +69,7 @@ class WebSocketServer:
             await asyncio.sleep(0.1)
 
     def start(self):
+        self._stopping = False
         self.thread = Thread(target=self._run_server, daemon=True)
         self.thread.start()
 
@@ -100,6 +102,7 @@ class WebSocketServer:
 
     def stop(self):
         mprint("Stopping...")
+        self._stopping = True
         if self.loop is not None:
             shutdown_future = asyncio.run_coroutine_threadsafe(self._shutdown_server(), self.loop)
             try:

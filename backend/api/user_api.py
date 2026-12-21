@@ -12,17 +12,45 @@ from pathlib import Path
 from typing import Any
 
 import webview
-from vv_llm.types import EndpointSetting
 
 from .utils import JResponse
 from models import Setting, model_serializer
 from utilities.general import LogServer
 from utilities.file_processing.files import read_file_content
-from utilities.config import config, Settings, cache, DEFAULT_SETTINGS
-from utilities.config.settings import normalize_embedding_backends, update_llm_settings_to_v2, validate_rerank_settings
-from utilities.llm_endpoint_test import run_model_endpoint_test
-from utilities.retrieval_model_test import RetrievalTestError, run_retrieval_model_test
+from utilities.config import config, Settings, cache
 from utilities.workflow_errors import redact_message
+
+
+def normalize_embedding_backends(data):
+    from utilities.config.settings import normalize_embedding_backends as _fn
+    return _fn(data)
+
+
+def update_llm_settings_to_v2(data):
+    from utilities.config.settings import update_llm_settings_to_v2 as _fn
+    return _fn(data)
+
+
+def validate_rerank_settings(data):
+    from utilities.config.settings import validate_rerank_settings as _fn
+    return _fn(data)
+
+
+def run_model_endpoint_test(payload):
+    from utilities.llm_endpoint_test import run_model_endpoint_test as _fn
+    return _fn(payload)
+
+
+def run_retrieval_model_test(payload):
+    from utilities.retrieval_model_test import run_retrieval_model_test as _fn
+    return _fn(payload)
+
+
+def __getattr__(name: str):
+    if name == "DEFAULT_SETTINGS":
+        from utilities.config import DEFAULT_SETTINGS
+        return DEFAULT_SETTINGS
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def push_route(route_name: str, params: dict | None = None, query: dict | None = None):
@@ -194,6 +222,7 @@ class SettingAPI:
             return JResponse(status=error.status, msg=str(error))
 
     def get_default_settings(self, payload):
+        from utilities.config import DEFAULT_SETTINGS
         return JResponse(data=deepcopy(DEFAULT_SETTINGS))
 
     def get(self, payload):
@@ -268,6 +297,9 @@ class SettingAPI:
             setting_data["llm_settings"] = deepcopy(setting.data.get("llm_settings", {}))
         setting.data = setting_data
         setting.save()
+        if not external:
+            from utilities.config.settings import mark_settings_normalized
+            mark_settings_normalized(setting.data)
         config.save("data_path", setting.data.get("data_path", "./data"))
         
         # Save API settings
@@ -346,6 +378,8 @@ class SettingAPI:
         return JResponse(data={"port": port})
 
     def list_models(self, payload):
+        from vv_llm.types import EndpointSetting
+
         resolved = payload
         try:
             resolved = resolve_endpoint_draft(payload["endpoint"]) if "endpoint" in payload else {
@@ -371,6 +405,8 @@ class SettingAPI:
             )
 
     def test_retrieval_model(self, payload):
+        from utilities.retrieval_model_test import RetrievalTestError
+
         try:
             if isinstance(payload, dict) and isinstance(payload.get("endpoint"), dict):
                 payload = {**payload, "endpoint": resolve_endpoint_draft(payload["endpoint"])}

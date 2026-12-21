@@ -13,3 +13,24 @@ APP_ROOT = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parent
 )
+
+
+def _install_windowless_os_system_guard() -> None:
+    """Prevent empty os.system('') ANSI-init calls from flashing a console window in GUI builds."""
+    if os.name != "nt" or getattr(os.system, "_vv_windowless_guard", False):
+        return
+    orig_system = os.system
+
+    def _guarded_system(command: str | bytes | os.PathLike[str] | os.PathLike[bytes], /) -> int:
+        if isinstance(command, str) and not command.strip():
+            stdout = sys.stdout
+            if stdout is None or not hasattr(stdout, "isatty") or not stdout.isatty():
+                return 0
+        return orig_system(command)
+
+    setattr(_guarded_system, "_vv_windowless_guard", True)
+    setattr(_guarded_system, "_vv_orig_system", orig_system)
+    setattr(os, "system", _guarded_system)
+
+
+_install_windowless_os_system_guard()

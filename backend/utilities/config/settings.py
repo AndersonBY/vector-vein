@@ -1,16 +1,16 @@
 # @Author: Bi Ying
 # @Date:   2024-04-29 16:50:17
+import hashlib
 import json
 import os
+import threading
+from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, version as pkg_version
 from pathlib import Path
 from copy import deepcopy
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
-
-from vv_llm.settings import Settings as VvLlmSettings
-
-from .model_catalog import CHAT_CATALOG, DEFAULT_CHAT_BACKENDS, OPENAI_SERVICE_MODELS, is_retired_model
 
 
 DEFAULT_EMBEDDING_BACKENDS = {
@@ -70,7 +70,7 @@ DEFAULT_RERANK_BACKENDS = {
 }
 
 
-DEFAULT_SETTINGS = {
+_BASE_DEFAULT_SETTINGS = {
     "initial_setup": False,
     "settings_version": 2,
     "output_folder": "./",
@@ -225,12 +225,91 @@ DEFAULT_SETTINGS = {
                 "tpm": 50000,
             },
         ],
-        "backends": deepcopy(DEFAULT_CHAT_BACKENDS),
+        "backends": {},
         "embedding_backends": deepcopy(DEFAULT_EMBEDDING_BACKENDS),
         "rerank_backends": deepcopy(DEFAULT_RERANK_BACKENDS),
     },
     "custom_llms": {},
 }
+
+_DEFAULT_SETTINGS_LOCK = threading.Lock()
+_DEFAULT_SETTINGS_CACHE: dict[str, Any] | None = None
+_NORMALIZED_LOCK = threading.Lock()
+_NORMALIZED_DIGESTS: set[str] = set()
+
+
+@lru_cache(maxsize=1)
+def _vv_llm_version() -> str:
+    try:
+        return pkg_version("vv-llm")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+@lru_cache(maxsize=1)
+def _schema_fingerprint() -> str:
+    base = json.dumps(_BASE_DEFAULT_SETTINGS, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return f"{_vv_llm_version()}:{hashlib.sha256(base).hexdigest()[:16]}"
+
+
+def _settings_cache_key(data: dict[str, Any]) -> str | None:
+    if not isinstance(data, dict) or data.get("settings_version") != 2:
+        return None
+    llm = data.get("llm_settings")
+    if not isinstance(llm, dict) or llm.get("VERSION") != "2":
+        return None
+    try:
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except TypeError:
+        return None
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"settings_norm_v1:{_schema_fingerprint()}:{digest}"
+
+
+def _is_settings_normalized(data: dict[str, Any]) -> bool:
+    key = _settings_cache_key(data)
+    if key is None:
+        return False
+    with _NORMALIZED_LOCK:
+        if key in _NORMALIZED_DIGESTS:
+            return True
+    from .cache import cache
+    if cache.get(key) is True:
+        with _NORMALIZED_LOCK:
+            _NORMALIZED_DIGESTS.add(key)
+        return True
+    return False
+
+
+def mark_settings_normalized(data: dict[str, Any]) -> None:
+    key = _settings_cache_key(data)
+    if key is None:
+        return
+    with _NORMALIZED_LOCK:
+        _NORMALIZED_DIGESTS.add(key)
+    from .cache import cache
+    cache.set(key, True)
+
+
+def _get_default_settings() -> dict[str, Any]:
+    global _DEFAULT_SETTINGS_CACHE
+    if _DEFAULT_SETTINGS_CACHE is not None:
+        return _DEFAULT_SETTINGS_CACHE
+    with _DEFAULT_SETTINGS_LOCK:
+        if _DEFAULT_SETTINGS_CACHE is not None:
+            return _DEFAULT_SETTINGS_CACHE
+        from .model_catalog import DEFAULT_CHAT_BACKENDS
+        built = deepcopy(_BASE_DEFAULT_SETTINGS)
+        built["llm_settings"]["backends"] = deepcopy(DEFAULT_CHAT_BACKENDS)
+        normalize_chat_backends(built)
+        _DEFAULT_SETTINGS_CACHE = built
+        return _DEFAULT_SETTINGS_CACHE
+
+
+def __getattr__(name: str):
+    if name == "DEFAULT_SETTINGS":
+        return _get_default_settings()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def deep_merge(default, custom):
@@ -247,6 +326,9 @@ def deep_merge(default, custom):
 
 
 def normalize_chat_backends(data: dict[str, Any]) -> None:
+    from vv_llm.settings import Settings as VvLlmSettings
+    from .model_catalog import CHAT_CATALOG, DEFAULT_CHAT_BACKENDS, OPENAI_SERVICE_MODELS, is_retired_model
+
     normalize_embedding_backends(data)
     normalize_rerank_backends(data)
     raw = deepcopy(data.get("llm_settings", {}))
@@ -273,7 +355,7 @@ def normalize_chat_backends(data: dict[str, Any]) -> None:
 
     endpoints = raw["endpoints"] = list({endpoint["id"]: endpoint for endpoint in raw.get("endpoints", [])}.values())
     endpoint_ids = {endpoint["id"] for endpoint in endpoints}
-    for endpoint in DEFAULT_SETTINGS["llm_settings"]["endpoints"]:
+    for endpoint in _BASE_DEFAULT_SETTINGS["llm_settings"]["endpoints"]:
         if endpoint["id"] not in endpoint_ids:
             endpoints.append(deepcopy(endpoint))
     for endpoint in endpoints:
@@ -294,10 +376,10 @@ def normalize_chat_backends(data: dict[str, Any]) -> None:
     data["llm_settings"] = normalized
     workflow = data.setdefault("workflow", {})
     field = "tool_call_data_generate_model"
-    workflow.setdefault(field, deepcopy(DEFAULT_SETTINGS["workflow"][field]))
+    workflow.setdefault(field, deepcopy(_BASE_DEFAULT_SETTINGS["workflow"][field]))
     selection = workflow[field]
     if selection and len(selection) == 2 and is_retired_model(str(selection[0]).lower(), selection[1]):
-        workflow[field] = deepcopy(DEFAULT_SETTINGS["workflow"][field])
+        workflow[field] = deepcopy(_BASE_DEFAULT_SETTINGS["workflow"][field])
 
 
 def _split_endpoint_base_and_path(api_base: str, default_path: str = "/embed") -> tuple[str, str]:
@@ -371,7 +453,7 @@ def normalize_web_search(data: dict):
     if not isinstance(search, dict):
         search = {}
     search.pop("bing", None)
-    data["web_search"] = deep_merge(deepcopy(DEFAULT_SETTINGS["web_search"]), search)
+    data["web_search"] = deep_merge(deepcopy(_BASE_DEFAULT_SETTINGS["web_search"]), search)
 
 
 def normalize_rerank_backends(data: dict[str, Any]) -> None:
@@ -398,6 +480,7 @@ def validate_rerank_settings(data: dict[str, Any]) -> tuple[str, str]:
         return "", ""
     if provider not in DEFAULT_RERANK_BACKENDS or not model:
         raise ValueError("Choose a rerank provider and configured model, or clear both to disable reranking.")
+    from vv_llm.settings import Settings as VvLlmSettings
     settings = VvLlmSettings.model_validate(data.get("llm_settings", {}))
     backend = settings.get_rerank_backend(provider)
     if model not in backend.models or not backend.models[model].enabled:
@@ -433,7 +516,7 @@ def update_llm_settings_to_v2(data: dict):
         normalize_chat_backends(data)
         return data
 
-    llm_settings = deepcopy(DEFAULT_SETTINGS["llm_settings"])
+    llm_settings = deepcopy(_get_default_settings()["llm_settings"])
 
     # 转换 OpenAI 相关设置
     if data.get("openai_api_type") == "open_ai":
@@ -570,9 +653,6 @@ def update_llm_settings_to_v2(data: dict):
     return data
 
 
-normalize_chat_backends(DEFAULT_SETTINGS)
-
-
 class Settings:
     def __init__(self):
         self.data = dict()
@@ -582,6 +662,7 @@ class Settings:
             self.data = dict()
         external = os.environ.get("VECTORVEIN_LLM_SETTINGS_FILE")
         if external:
+            from vv_llm.settings import Settings as VvLlmSettings
             raw = json.loads(Path(external).read_text(encoding="utf-8-sig"))
             VvLlmSettings.model_validate(raw)
             self.data["llm_settings"] = raw
@@ -596,15 +677,18 @@ class Settings:
         from models import Setting as SettingModel
 
         if SettingModel.select().count() == 0:
-            setting = SettingModel.create(data=deepcopy(DEFAULT_SETTINGS))
+            setting = SettingModel.create(data=deepcopy(_get_default_settings()))
+            mark_settings_normalized(setting.data)
         else:
             setting = SettingModel.select().order_by(SettingModel.create_time.desc()).first()
-            previous_data = deepcopy(setting.data)
-            setting.data = update_llm_settings_to_v2(setting.data)
-            setting.data = deep_merge(deepcopy(DEFAULT_SETTINGS), setting.data)
-            normalize_embedding_backends(setting.data)
-            if setting.data != previous_data:
-                setting.save()
+            if not _is_settings_normalized(setting.data):
+                previous_data = deepcopy(setting.data)
+                setting.data = update_llm_settings_to_v2(setting.data)
+                setting.data = deep_merge(deepcopy(_get_default_settings()), setting.data)
+                normalize_embedding_backends(setting.data)
+                if setting.data != previous_data:
+                    setting.save()
+                mark_settings_normalized(setting.data)
 
         self.data = model_serializer(setting)["data"]
 

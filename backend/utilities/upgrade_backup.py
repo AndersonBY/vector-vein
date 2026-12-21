@@ -384,7 +384,7 @@ def ensure_v1_upgrade_backup(database, *, legacy_only=False) -> Path | None:
 def ensure_workspace_v1_upgrade_backup(workspace: Path | str | None = None) -> Path | None:
     """Read only the workspace configuration before importing application state."""
     try:
-        from peewee import SqliteDatabase
+        from types import SimpleNamespace
 
         workspace = Path(os.path.abspath(workspace if workspace is not None else os.getcwd()))
         _ancestors(workspace)
@@ -392,14 +392,14 @@ def ensure_workspace_v1_upgrade_backup(workspace: Path | str | None = None) -> P
         data_path = "./data"
         if config_path.exists() or config_path.is_symlink():
             _plain(config_path)
-            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config = json.loads(config_path.read_text(encoding="utf-8-sig"))
             data_path = config.get("data_path", "./data")
             if not isinstance(data_path, str) or not data_path.strip():
                 raise ValueError("Invalid data directory")
         path = Path(data_path)
         if not path.is_absolute():
             path = workspace / path
-        return ensure_v1_upgrade_backup(SqliteDatabase(path / "my_database.db"))
+        return ensure_v1_upgrade_backup(SimpleNamespace(database=str(path / "my_database.db")))
     except UpgradeBackupError:
         raise
     except Exception:
