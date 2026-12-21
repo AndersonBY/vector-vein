@@ -1,9 +1,7 @@
 """Run the desktop Task Agent App Server over stdio."""
 from __future__ import annotations
 
-import logging
 import os
-import threading
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -16,16 +14,6 @@ from vv_agent.app_server import AppServer, StdioJsonlTransport  # noqa: E402
 from utilities.config import config  # noqa: E402
 from .host import DesktopTaskAgentHost  # noqa: E402
 from .session_storage import open_session_store  # noqa: E402
-
-
-logger = logging.getLogger(__name__)
-
-
-def _warm_llm_client() -> None:
-    try:
-        from vv_agent.llm import vv_llm_client as _client  # noqa: F401
-    except Exception as exc:
-        logger.warning("Task Agent LLM client warmup skipped (%s)", type(exc).__name__)
 
 
 def serve() -> int:
@@ -47,6 +35,5 @@ def serve() -> int:
             stack.callback(command_manager.shutdown)
         stack.callback(workflow_runtime.stop)
         stack.callback(host.shutdown)
-        threading.Thread(target=_warm_llm_client, daemon=True, name="task-agent-llm-warmup").start()
         server.run_forever()
     return 0

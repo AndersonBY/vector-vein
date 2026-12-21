@@ -53,18 +53,22 @@ def _signature(info):
 @contextmanager
 def _reader(path):
     _ancestors(path)
+    has_sidecars = False
     for suffix in ("-wal", "-shm", "-journal"):
         sidecar = Path(str(path) + suffix)
         if sidecar.exists() or sidecar.is_symlink():
             _plain(sidecar)
+            has_sidecars = True
     uri = path.as_uri() + "?mode=ro"
     # A fully checkpointed WAL database otherwise creates empty WAL/SHM files
     # even for a read-only connection. Immutable is safe only with no live WAL;
-    # the surrounding source manifests reject a concurrent writer appearing.
-    with path.open("rb") as handle:
-        wal_mode = handle.read(20)[18:20] == b"\x02\x02"
-    if wal_mode and not Path(str(path) + "-wal").exists() and not Path(str(path) + "-journal").exists():
-        uri += "&immutable=1"
+    # never open/close a raw file descriptor when sidecars exist, as POSIX close()
+    # releases any fcntl WAL locks held on `path` by an open in-process connection.
+    if not has_sidecars:
+        with path.open("rb") as handle:
+            wal_mode = handle.read(20)[18:20] == b"\x02\x02"
+        if wal_mode:
+            uri += "&immutable=1"
     connection = sqlite3.connect(uri, uri=True, timeout=1)
     deadline = time.monotonic() + TIMEOUT
     connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)

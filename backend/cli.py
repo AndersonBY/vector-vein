@@ -118,6 +118,9 @@ def initialize():
     ensure_v1_upgrade_backup(database)
     router = Router(database, migrate_dir=str(APP_ROOT / "migrations"))
     router.run()
+    if os.name != "nt" and not database.is_closed() and not database.in_transaction():
+        database.close()
+        database.connect()
     create_tables()
     Settings()
 

@@ -4,6 +4,7 @@
 # @Last Modified by:   Bi Ying
 # @Last Modified time: 2024-06-15 01:45:12
 import json
+import os
 import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -164,6 +165,9 @@ def run_migrations(fake: bool = False):
         ensure_v1_upgrade_backup(database)
     router = Router(database, migrate_dir="./migrations")
     router.run(fake=fake)
+    if os.name != "nt" and not database.is_closed() and not database.in_transaction():
+        database.close()
+        database.connect()
 
 
 def create_migrations(name: str = "auto"):

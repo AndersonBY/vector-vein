@@ -6,6 +6,7 @@ import queue
 import re
 import shutil
 import threading
+import time
 import uuid
 from functools import lru_cache
 from importlib.metadata import version
@@ -76,6 +77,7 @@ class TaskAgentService:
         self._start_queue = queue.Queue()
         self._start_worker = None
         self._warmup_started = False
+        self._last_wake_wait: dict[str, float] = {}
 
     @property
     def scheduler(self):
@@ -535,7 +537,15 @@ class TaskAgentService:
         wait_kind = self.store.projection(tid)["state"].get("waitKind")
         # Native children run on the local worker. Repeated resumes queue full
         # tree observations ahead of its control inputs while children wait.
-        wake_wait = wait_kind == "provider" and (task["config_snapshot"].get("workflow_tools") or task["config_snapshot"].get("mcp_tools"))
+        now_mono = time.monotonic()
+        wake_wait = (
+            wait_kind == "provider"
+            and task["status"] != "FAILED"
+            and bool(task["config_snapshot"].get("workflow_tools") or task["config_snapshot"].get("mcp_tools"))
+            and now_mono - self._last_wake_wait.get(tid, 0.0) >= 1.0
+        )
+        if wake_wait:
+            self._last_wake_wait[tid] = now_mono
         method = "thread/resume" if subscription not in self._subscriptions or wake_wait else "thread/read"
         snapshot = self.process.request(method, {"threadId": task["thread_id"]})
         self._subscriptions.add(subscription)
@@ -565,8 +575,8 @@ class TaskAgentService:
             turn_mcp = [r for r in mcp_run_views(self.store, tid) if r.get("turn_id") == active_turn]
             if turn_mcp and any(r["status"] == "UNKNOWN" or r.get("dispatch_uncertain") for r in turn_mcp) and not any(r["status"] in {"ADMITTED", "DISPATCHING"} for r in turn_mcp):
                 projected = "FAILED"
-        if not snapshot.get("turns") and task["status"] == "FAILED":
-            projected = "FAILED"
+        if not snapshot.get("turns") and task["status"] != "PENDING":
+            projected = "FAILED" if task["status"] == "FAILED" else "PROCESSING"
         projected_turn = snapshot["turns"][-1]["turnId"] if snapshot.get("turns") else task["current_turn_id"]
         self.store.update_task(tid, status=projected, current_turn_id=projected_turn)
         if projected in {"COMPLETED", "FAILED", "INTERRUPTED"} and (task["status"] not in {"COMPLETED", "FAILED", "INTERRUPTED"} or projected_turn != task["current_turn_id"]):
@@ -894,7 +904,16 @@ class TaskAgentService:
                 if any(run["status"] not in TERMINAL for run in workflow_run_views(self.store, tid)):
                     raise TaskConflict("An active workflow can be stopped, but cannot be suspended at an arbitrary node")
             params = {"threadId": task["thread_id"], "turnId": turn_id, "actionId": action_id, "action": action}
-            self._execute(tid, action_id, "turn/action", params)
+            wait_turn = action["kind"] in {"suspend", "cancel"} and turn_id == task["current_turn_id"] and task["status"] in ACTIVE_STATUSES
+            deadline = time.monotonic() + 3.0 if wait_turn else 0.0
+            while True:
+                try:
+                    self._execute(tid, action_id, "turn/action", params)
+                    break
+                except TaskAgentError as err:
+                    if err.code != -32025 or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.025)
             if action["kind"] == "respond":
                 answer = action["answer"]
                 text = answer.get("text") if answer["kind"] == "text" else ", ".join(answer.get("selected", []) + answer.get("custom", []))
