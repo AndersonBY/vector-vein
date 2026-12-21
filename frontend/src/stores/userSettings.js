@@ -6,15 +6,33 @@
  */
 import { defineStore } from "pinia"
 import { settingAPI } from "@/api/user"
+import { useModelCatalogStore } from "@/stores/modelCatalog"
 
-let userLanguage = navigator.language
-if (userLanguage.startsWith('zh')) {
-  userLanguage = 'zh-CN'
-} else if (userLanguage.startsWith('en')) {
-  userLanguage = 'en-US'
-} else {
-  userLanguage = 'en-US'
+const safeGetItem = (key) => {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage?.getItem === 'function') {
+      return localStorage.getItem(key)
+    }
+  } catch { /* Storage unavailable */ }
+  return null
 }
+
+const safeSetItem = (key, value) => {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage?.setItem === 'function') {
+      localStorage.setItem(key, value)
+    }
+  } catch { /* Storage unavailable */ }
+}
+
+const getNavigatorLanguage = () => {
+  const raw = typeof navigator !== 'undefined' ? (navigator.language || '') : ''
+  if (raw.startsWith('zh')) return 'zh-CN'
+  if (raw.startsWith('en')) return 'en-US'
+  return 'en-US'
+}
+
+const userLanguage = getNavigatorLanguage()
 
 const getVueFlowStyleSettingsFromLocalStoreage = () => {
   const defaultStyleSettings = {
@@ -28,76 +46,116 @@ const getVueFlowStyleSettingsFromLocalStoreage = () => {
     },
   }
   try {
-    const localStyleSettings = JSON.parse(localStorage.getItem("userSettings.vueFlowStyleSettings"))
+    const localStyleSettings = JSON.parse(safeGetItem("userSettings.vueFlowStyleSettings"))
     return localStyleSettings || defaultStyleSettings
-  } catch (err) {
+  } catch {
     return defaultStyleSettings
   }
 }
 
 const getValidLanguage = () => {
-  let language = localStorage.getItem("userSettings.language") || userLanguage || 'zh-CN'
+  let language = safeGetItem("userSettings.language") || userLanguage || 'zh-CN'
   if (!['zh-CN', 'en-US'].includes(language)) {
-    language = import.meta.env.VITE_APP_DEFAULT_LANG
+    language = import.meta.env?.VITE_APP_DEFAULT_LANG || 'zh-CN'
   }
   return language
 }
 
-const getPopoverRecords = () => {
+const getCachedTheme = () => {
+  const saved = safeGetItem("userSettings.theme")
+  return ['default', 'dark', 'compact'].includes(saved) ? saved : 'default'
+}
+
+const getCachedSetting = () => {
   try {
-    return JSON.parse(localStorage.getItem("userSettings.popoverRecords")) || {}
-  } catch (err) {
+    const parsed = JSON.parse(safeGetItem("userSettings.setting"))
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
     return {}
   }
 }
 
+const getPopoverRecords = () => {
+  try {
+    return JSON.parse(safeGetItem("userSettings.popoverRecords")) || {}
+  } catch {
+    return {}
+  }
+}
+
+let inFlightSettingsPromise = null
+let lastResolvedSettingsResponse = null
+
 export const useUserSettingsStore = defineStore('userSettings', {
   state: () => ({
-    theme: 'default',
+    theme: getCachedTheme(),
     language: getValidLanguage(),
-    setting: {},
-    tourVersion: 0,
+    setting: getCachedSetting(),
+    tourVersion: Number(safeGetItem("userSettings.tourVersion") || 0) || 0,
     vueFlowStyleSettings: getVueFlowStyleSettingsFromLocalStoreage(),
-    workflowDisplayPreference: localStorage.getItem("userSettings.workflowDisplayPreference") || 'card',
+    workflowDisplayPreference: safeGetItem("userSettings.workflowDisplayPreference") || 'card',
     popoverRecords: getPopoverRecords(),
   }),
   actions: {
     setTheme(theme) {
       this.theme = theme
+      safeSetItem("userSettings.theme", theme)
     },
     setLanguage(language) {
       this.language = language
-      localStorage.setItem("userSettings.language", language)
+      safeSetItem("userSettings.language", language)
     },
     setSetting(setting) {
       this.setting = setting
-      localStorage.setItem("userSettings.setting", JSON.stringify(setting))
+      safeSetItem("userSettings.setting", JSON.stringify(setting))
     },
     setTourVersion(tourVersion) {
       this.tourVersion = tourVersion
-      localStorage.setItem("userSettings.tourVersion", tourVersion)
+      safeSetItem("userSettings.tourVersion", String(tourVersion))
     },
     setVueFlowStyleSettings(vueFlowStyleSettings) {
       this.vueFlowStyleSettings = vueFlowStyleSettings
-      localStorage.setItem("userSettings.vueFlowStyleSettings", JSON.stringify(this.vueFlowStyleSettings))
+      safeSetItem("userSettings.vueFlowStyleSettings", JSON.stringify(this.vueFlowStyleSettings))
     },
     setWorkflowDisplayPreference(workflowDisplayPreference) {
       this.workflowDisplayPreference = workflowDisplayPreference
-      localStorage.setItem("userSettings.workflowDisplayPreference", workflowDisplayPreference)
+      safeSetItem("userSettings.workflowDisplayPreference", workflowDisplayPreference)
     },
     popoverShowable(key) {
       return !this.popoverRecords[key]
     },
     setPopoverShown(key) {
       this.popoverRecords[key] = true
-      localStorage.setItem("userSettings.popoverRecords", JSON.stringify(this.popoverRecords))
+      safeSetItem("userSettings.popoverRecords", JSON.stringify(this.popoverRecords))
+    },
+    async ensureLoaded({ force = false } = {}) {
+      if (!force && lastResolvedSettingsResponse) {
+        return lastResolvedSettingsResponse
+      }
+      if (!force && inFlightSettingsPromise) {
+        return inFlightSettingsPromise
+      }
+      const request = settingAPI('get', {}).then((res) => {
+        if (!res || !res.data) {
+          throw new Error('Empty settings response')
+        }
+        this.setSetting(res.data)
+        useModelCatalogStore().setPayloadFromSettings(res.data)
+        if (res.data.language) this.setLanguage(res.data.language)
+        if (res.data.theme) this.setTheme(res.data.theme)
+        lastResolvedSettingsResponse = res
+        return res
+      }).finally(() => {
+        if (inFlightSettingsPromise === request) {
+          inFlightSettingsPromise = null
+        }
+      })
+      inFlightSettingsPromise = request
+      return request
     },
     async init() {
       try {
-        const res = await settingAPI('get', {})
-        this.setSetting(res.data)
-        this.setLanguage(res.data.language || 'en-US')
-        this.setTheme(res.data.theme || 'default')
+        await this.ensureLoaded()
       } catch (err) {
         console.error("Failed to initialize user settings:", err)
       }

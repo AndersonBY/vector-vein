@@ -9,7 +9,6 @@ import InitialSetupModal from '@/components/settings/InitialSetupModal.vue'
 import BasicHeader from '@/components/layouts/BasicHeader.vue'
 
 const { t } = useI18n()
-const loading = ref(true)
 const userSettingsStore = useUserSettingsStore()
 const { setting } = storeToRefs(userSettingsStore)
 const openTour = ref(false)
@@ -17,16 +16,16 @@ const initialSetupModalOpen = ref(false)
 
 onBeforeMount(async () => {
   const maxRetries = 3
-  const retryDelay = 1000
+  const retryDelay = 600
 
   const tryFetchSettings = async (retryCount = 0) => {
     try {
-      const settingsResponse = await settingAPI('get', {})
-      if (!settingsResponse.data.data.initial_setup) {
+      const settingsResponse = await userSettingsStore.ensureLoaded({ force: retryCount > 0 })
+      const settingData = settingsResponse?.data?.data
+      if (settingData && !settingData.initial_setup) {
         initialSetupModalOpen.value = true
       }
-      userSettingsStore.setSetting(settingsResponse.data)
-      if (typeof setting.value.data.tour_version === "undefined" ? 0 : setting.value.data.tour_version < currentTourVersion) {
+      if (settingData && (typeof settingData.tour_version === "undefined" ? 0 : settingData.tour_version) < currentTourVersion) {
         setting.value.data.tour_version = currentTourVersion
         userSettingsStore.setSetting(setting.value)
         await settingAPI('update', setting.value)
@@ -34,7 +33,6 @@ onBeforeMount(async () => {
           openTour.value = true
         }, 1000)
       }
-      loading.value = false
     } catch (error) {
       if (retryCount < maxRetries) {
         console.warn(`Fetch setting failed, retry in ${retryDelay}ms (${retryCount + 1}/${maxRetries})`, error)
@@ -42,7 +40,6 @@ onBeforeMount(async () => {
         return tryFetchSettings(retryCount + 1)
       }
       console.error('Failed to fetch settings after multiple attempts', error)
-      loading.value = false
     }
   }
 
@@ -66,27 +63,19 @@ const onTourClose = () => {
 </script>
 
 <template>
-  <a-spin :spinning="loading" v-if="loading" class="workspace-loading-shell">
-    <div style="min-height: 100vh;" />
-  </a-spin>
-  <a-layout v-else class="workspace-layout custom-scrollbar">
+  <a-layout class="workspace-layout custom-scrollbar">
     <BasicHeader />
     <a-layout-content class="layout-content-container">
       <router-view class="content-view-container" />
     </a-layout-content>
 
     <a-tour v-model:current="tourCurrentStep" :open="openTour" :steps="tourSteps" @close="onTourClose" />
-    <InitialSetupModal :open="initialSetupModalOpen" :settings="setting" />
+    <InitialSetupModal v-if="initialSetupModalOpen" :open="initialSetupModalOpen" :settings="setting" />
     <a-back-top />
   </a-layout>
 </template>
 
 <style>
-.workspace-loading-shell {
-  min-height: 100vh;
-  background-color: var(--vv-bg-canvas);
-}
-
 .workspace-layout {
   min-height: 100vh;
   background-color: var(--vv-bg-canvas);

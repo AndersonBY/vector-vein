@@ -17,19 +17,23 @@ const router = useRouter()
 const userSettings = useUserSettingsStore()
 const { theme: userTheme } = storeToRefs(userSettings)
 
+// Apply cached locale and theme synchronously so frame 0 matches user preferences.
+locale.value = userSettings.language
+initTheme(userSettings.theme)
+
 onBeforeMount(async () => {
+  // Expose router to window for python usage immediately.
+  window.router = router
+
   // Only wait when in production mode
   if (import.meta.env.PROD) {
-    while (!window.pywebview) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
+    while (!window.pywebview?.api) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
     }
   }
   await userSettings.init()
   locale.value = userSettings.language
-  initTheme(userSettings.theme)
-
-  // Expose router to window for python usage
-  window.router = router
+  setTheme(userSettings.theme)
 })
 
 watch(userTheme, (nextTheme) => {
