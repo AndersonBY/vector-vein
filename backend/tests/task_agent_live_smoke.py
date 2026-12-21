@@ -50,14 +50,14 @@ def main():
     from cli import initialize
     from task_agent.service import TaskAgentService
     from models import WorkflowRunRecord
-    from celery_worker import CeleryWorkerManager
+    from workflow_runtime import workflow_runtime
     from task_agent_workflow_fixture import create_workflow
     initialize()
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.ERROR)
     report = {"model": args.model, "tasks": [], "approvals": 0, "questions": 0, "workflow_feedback": 0, "restart_during_feedback": False}
     service = TaskAgentService(workspace)
-    worker = None
+    runtime_started = False
 
     def wait(tid, workflow_tool=None):
         nonlocal service
@@ -120,8 +120,8 @@ def main():
         assert {"read_file", "ask_user", "write_file"}.issubset(report["tasks"][0]["tools"])
         print("Core live-model task passed", flush=True)
         workflow = create_workflow()
-        worker = CeleryWorkerManager(concurrency=1)
-        worker.start()
+        workflow_runtime.start(max_workers=2)
+        runtime_started = True
         service.save_profile({"agent_id": "workflow", "name": "Live workflow check", "instructions": "必须调用选中的工作流完成交付。只调用一次工作流，应用负责审批和人工反馈。收到工作流结果后检查文件并简短回复链接。", "max_cycles": 8,
                               "allow_file_writes": False, "workflow_ids": [workflow.wid.hex]})
         service.create_task({"input_id": "live_workflow", "turn_input_id": "start", "agent_id": "workflow", "model_provider": backend, "model": model,
@@ -139,8 +139,8 @@ def main():
         report["passed"] = True
     finally:
         service.stop()
-        if worker is not None:
-            worker.stop()
+        if runtime_started:
+            workflow_runtime.stop()
         # No secret values, or provider configuration objects, enter the report.
         leaked = []
         for path in workspace.rglob("*"):

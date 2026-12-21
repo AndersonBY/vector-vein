@@ -119,7 +119,7 @@ pnpm exec vite build
 
 ## 4. 命令行工具（CLI）调试
 
-源码环境下可直接通过 `pdm run cli` 调用工作流命令行与 Task Agent App Server（无需启动桌面 GUI 或单独启动 Celery Worker）：
+源码环境下可直接通过 `pdm run cli` 调用工作流命令行与 Task Agent App Server（无需启动桌面 GUI 或外部任务队列进程）：
 
 ```bash
 cd backend

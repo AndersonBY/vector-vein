@@ -449,68 +449,71 @@ class Workflow:
         return node.get_field(field).get("is_output", False)
 
     def mark_branch_skipped(self, node_id: str, skipped_handle: str):
+        self.mark_branches_skipped(node_id, (skipped_handle,))
+
+    def mark_branches_skipped(self, node_id: str, skipped_handles):
+        skipped_handle_set = set(skipped_handles)
+        if not skipped_handle_set:
+            return
+        if "skipped_nodes" not in self.workflow_data:
+            self.workflow_data["skipped_nodes"] = []
+        stored_disabled = self.workflow_data.setdefault("skipped_branch_handles", [])
+        disabled_pairs: set[tuple[str, str]] = {
+            (pair[0], pair[1])
+            for pair in stored_disabled
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)
+        }
+        for handle in skipped_handle_set:
+            pair = (node_id, handle)
+            if pair not in disabled_pairs:
+                disabled_pairs.add(pair)
+                stored_disabled.append([node_id, handle])
+
+        self.recompute_skipped_nodes(exclude_node_id=node_id)
+
+    def recompute_skipped_nodes(self, *, exclude_node_id: str | None = None):
+        stored_disabled = self.workflow_data.get("skipped_branch_handles", [])
+        disabled_pairs: set[tuple[str, str]] = {
+            (pair[0], pair[1])
+            for pair in stored_disabled
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str)
+        }
+        skipped_set = set(self.workflow_data.get("skipped_nodes", []))
+        if not disabled_pairs and not skipped_set:
+            return
         if "skipped_nodes" not in self.workflow_data:
             self.workflow_data["skipped_nodes"] = []
 
-        direct_targets = []
+        incoming_by_target: dict[str, list[dict]] = {}
         for edge in self.edges:
-            if edge["source"] == node_id and edge["sourceHandle"] == skipped_handle:
-                direct_targets.append(edge["target"])
+            incoming_by_target.setdefault(edge["target"], []).append(edge)
 
-        marking_nodes = set()
-        for target_id in direct_targets:
-            self._mark_node_and_descendants_skipped(target_id, node_id, skipped_handle, marking_nodes)
-
-    def _mark_node_and_descendants_skipped(
-        self,
-        node_id: str,
-        conditional_node_id: str,
-        skipped_handle: str,
-        marking_nodes: set[str],
-    ):
-        if node_id in self.workflow_data.get("skipped_nodes", []):
-            return
-
-        if node_id in marking_nodes:
-            return
-
-        if self._has_active_branch_input(node_id, conditional_node_id, skipped_handle):
-            return
-
-        marking_nodes.add(node_id)
-        self.workflow_data["skipped_nodes"].append(node_id)
-        update_timeline(self.workflow_data, node_id, "SKIPPED")
-
-        for edge in self.edges:
-            if edge["source"] == node_id:
-                self._mark_node_and_descendants_skipped(
-                    edge["target"],
-                    conditional_node_id,
-                    skipped_handle,
-                    marking_nodes,
-                )
-
-    def _has_active_branch_input(
-        self,
-        node_id: str,
-        conditional_node_id: str,
-        skipped_handle: str,
-    ) -> bool:
-        for edge in self.edges:
-            if edge["target"] != node_id:
-                continue
-
-            source_id = edge["source"]
-            source_handle = edge["sourceHandle"]
-            if source_id == conditional_node_id and source_handle != skipped_handle:
+        def _is_disabled_edge(edge: dict, current_skipped: set[str]) -> bool:
+            if (edge["source"], edge["sourceHandle"]) in disabled_pairs:
                 return True
+            return edge["source"] in current_skipped
 
-        return False
+        newly_skipped: list[str] = []
+        for candidate_id in self.dag.topological_sort():
+            if candidate_id == exclude_node_id or candidate_id in skipped_set:
+                continue
+            incoming = incoming_by_target.get(candidate_id)
+            if not incoming:
+                continue
+            if all(_is_disabled_edge(edge, skipped_set) for edge in incoming):
+                skipped_set.add(candidate_id)
+                newly_skipped.append(candidate_id)
+
+        for target_id in newly_skipped:
+            self.workflow_data["skipped_nodes"].append(target_id)
+            update_timeline(self.workflow_data, target_id, "SKIPPED")
 
     def is_node_skipped(self, node_id: str) -> bool:
         return node_id in self.workflow_data.get("skipped_nodes", [])
 
     def report_workflow_status(self, status: int, error_task: str = ""):
+        committed = False
+        parent_rid = None
         try:
             with cache.transact():
                 workflow_record = WorkflowRunRecord.get(WorkflowRunRecord.rid == self.record_id)
@@ -525,8 +528,17 @@ class Workflow:
                     _finish_stopping(self.record_id)
                     return True
                 previous_status = workflow_record.status
+                existing_data = workflow_record.data if isinstance(workflow_record.data, dict) else {}
+                parent_rid = existing_data.get("_parent_run")
+                if not parent_rid and hasattr(cache, "get"):
+                    cached_parent = cache.get(f"workflow:record:{self.record_id}:stop:parent")
+                    if isinstance(cached_parent, str) and cached_parent:
+                        parent_rid = cached_parent
                 workflow_record.status = "FINISHED" if status == 200 else "FAILED"
                 merge_timeline(self.workflow_data)
+                for field in ("_active_count", "_child_runs", "_parent_run", "_admitted_generations", "_task_agent_submission", "_execution_owners"):
+                    if field in existing_data:
+                        self.workflow_data[field] = deepcopy(existing_data[field])
                 workflow_record.data = self.workflow_data
                 workflow_record.data.pop("_batch_collecting", None)
                 if error_task and not workflow_record.data.get("error_task"):
@@ -537,11 +549,23 @@ class Workflow:
                     WorkflowRunRecord.rid == self.record_id, WorkflowRunRecord.status == previous_status).execute()
                 if not changed:
                     return True
+                committed = True
                 cache.set(f"workflow:record:{self.record_id}", status, 60 * 60)
 
         except Exception as e:
             mprint.error(f"report_workflow_status failed: {type(e).__name__}")
             return False
+
+        if committed and parent_rid:
+            try:
+                from utilities.workflow_feedback import wake_parent
+                from utilities.workflow_stopping import _finish_stopping
+
+                wake_parent(self.record_id)
+                with cache.transact():
+                    _finish_stopping(parent_rid)
+            except Exception as e:
+                mprint.error(f"parent notification after terminal status failed: {type(e).__name__}")
 
         return True
 

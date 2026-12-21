@@ -20,14 +20,14 @@ from utilities.workflow_stopping import request_stop, register_child
 from utilities.workflow_timeline import reset_run, initialize_timeline
 from worker.tasks import task, on_finish
 from background_task import workflow_tasks as runner
-from celery_worker import app
+from workflow_runtime import workflow_runtime
 from api.workflow_api import WorkflowAPI, WorkflowRunRecordAPI
 from utilities.workflow_stopping import WorkflowStopped
 from unittest.mock import patch
 from types import SimpleNamespace
 
 create_tables()
-app.conf.update(task_always_eager=True, task_eager_propagates=True)
+workflow_runtime.configure(eager=True, eager_propagates=True)
 started, release = threading.Event(), threading.Event()
 called = []
 
@@ -90,7 +90,7 @@ try:
     on_finish(data)
     assert saved(queued).status == 'STOPPED'
 
-    # Real sequential Celery chain: the running node drains, next node never enters.
+    # Real sequential workflow chain: the running node drains, next node never enters.
     definition = {'nodes': [node('quick', 'quick'), node('slow', 'slow'), node('after', 'downstream')],
                   'edges': [{'source': 'quick', 'target': 'slow', 'sourceHandle': 'output', 'targetHandle': 'input'},
                             {'source': 'slow', 'target': 'after', 'sourceHandle': 'output', 'targetHandle': 'input'}]}
@@ -182,7 +182,7 @@ try:
     def retrying(data, node_id):
         request_stop(data['rid'])
         retrying.retry(data, node_id)
-    with patch.object(retrying.celery_task, 'retry', side_effect=AssertionError('no retry may be scheduled')):
+    with patch.object(retrying, 'schedule_retry', side_effect=AssertionError('no retry may be scheduled')):
         retrying(retry_data, 'retry')
     assert saved(retry_record).status == 'STOPPED'
 

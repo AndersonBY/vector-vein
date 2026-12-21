@@ -9,6 +9,7 @@ import builtins
 import uuid
 import shutil
 import traceback
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, List, cast
 from threading import RLock
@@ -130,9 +131,10 @@ def programming_function(workflow_data: dict, node_id: str):
                 if workflow.get_node_field_value(node_id, "continue_on_error", False) is not True:
                     add_failure(workflow_data, node_failure(exc, workflow_data, node_id, "tools.programming_function"))
             consoles.append(console.getvalue())
+            from utilities.config.config import is_config_staging_path
             files = []
             for file in sorted(set(Path.cwd().iterdir()) - original_files):
-                if not file.is_file() or file.is_symlink():
+                if not file.is_file() or file.is_symlink() or is_config_staging_path(file):
                     continue
                 destination = output_folder / file.name
                 if file.resolve() != destination:
@@ -290,7 +292,7 @@ def workflow_invoke(
         record_ids = []
         workflow_model = WorkflowModel.get(WorkflowModel.wid == workflow_id)
         for input_fields in input_fields_batches:
-            _workflow_data = workflow_model.data
+            _workflow_data = deepcopy(workflow_model.data)
             data = {"input_fields": input_fields}
             for _node_id, node_fields in data["input_fields"].items():
                 for original_node in _workflow_data["nodes"]:

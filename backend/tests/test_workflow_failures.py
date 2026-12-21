@@ -1,5 +1,4 @@
 from copy import deepcopy
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -165,14 +164,32 @@ def test_legacy_and_cli_failure_payloads_keep_replay_safety_unknown():
     assert workflow_error_payload({"rid": result["rid"], "status": "FAILED", "data": record.data})["failures"] == result["failures"]
 
 
-def test_execution_error_survives_celery_json_exception_roundtrip():
-    from celery_worker import app
+def test_execution_error_preserves_failures_through_in_process_runtime():
+    from workflow_runtime import WorkflowRuntime
+
     failure = node_failure(RuntimeError("offline"), {}, "node", "tools.example")
-    encoded = app.backend.prepare_exception(WorkflowExecutionError([failure]), serializer="json")
-    restored = app.backend.exception_to_python(json.loads(json.dumps(encoded)))
-    assert isinstance(restored, WorkflowExecutionError)
-    assert restored.failures == [failure]
-    assert str(restored) == "offline"
+    runtime = WorkflowRuntime(max_workers=1)
+
+    @runtime.task(name="test.fail_execution")
+    def fail_execution():
+        raise WorkflowExecutionError([failure])
+
+    with runtime.eager_mode(propagates=False):
+        eager_handle = fail_execution.delay()
+        with pytest.raises(WorkflowExecutionError) as eager_err:
+            eager_handle.get(propagate=True)
+        assert eager_err.value.failures == [failure]
+        assert str(eager_err.value) == "offline"
+
+    runtime.start(max_workers=1)
+    try:
+        async_handle = fail_execution.delay()
+        with pytest.raises(WorkflowExecutionError) as async_err:
+            async_handle.get(timeout=5, propagate=True)
+        assert async_err.value.failures == [failure]
+        assert str(async_err.value) == "offline"
+    finally:
+        runtime.stop()
 
 
 def test_llm_batch_retains_concrete_parallel_causes_without_exposing_credentials():

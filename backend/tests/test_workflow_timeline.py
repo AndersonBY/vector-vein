@@ -3,7 +3,7 @@ from threading import Event, Thread
 
 import diskcache
 import pytest
-from celery.exceptions import Retry
+from workflow_runtime import RetryScheduled
 
 from utilities import workflow_timeline as timeline
 from utilities.workflow import Workflow
@@ -61,10 +61,10 @@ def test_retry_waiting_preserves_first_start_and_then_succeeds(monkeypatch):
         return data
 
     def retry(**kwargs):
-        return Retry("later")
+        return RetryScheduled(task_name=retried.name)
 
-    monkeypatch.setattr(retried.celery_task, "retry", retry)
-    with pytest.raises(Retry):
+    monkeypatch.setattr(retried, "schedule_retry", retry)
+    with pytest.raises(RetryScheduled):
         retried(data, "node")
     waiting = timeline.read_timeline(data)["node"]
     assert waiting["status"] == "WAITING" and not data.get("failures")
@@ -97,7 +97,7 @@ def test_retry_limit_is_failed_not_waiting(monkeypatch):
     def retry(**kwargs):
         raise RuntimeError("retry limit reached")
 
-    monkeypatch.setattr(exhausted.celery_task, "retry", retry)
+    monkeypatch.setattr(exhausted, "schedule_retry", retry)
     with pytest.raises(RuntimeError, match="retry limit reached"):
         exhausted(data, "node")
     assert timeline.read_timeline(data)["node"]["status"] == "FAILED"

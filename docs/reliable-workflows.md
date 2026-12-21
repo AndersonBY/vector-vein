@@ -47,7 +47,7 @@ Python nodes fail on exceptions by default. Enable **Continue on Python errors**
 
 Legacy collection of newly created working-directory files is serialized between Python nodes. Existing destination files are preserved under unique names. New directories and symlinks are not moved. For reports, prefer returning structured data to Document nodes.
 
-Task failures mark the run FAILED. Parallel branches are drained before the batch reports failure. Subworkflow polling retries use Celery's task retry mechanism and its configured limit.
+Task failures mark the run FAILED. Parallel branches are drained before the batch reports failure. Subworkflow polling retries use the in-process workflow runtime's non-blocking retry scheduler and its configured limit.
 
 ## Structured exports
 

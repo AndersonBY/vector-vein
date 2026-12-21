@@ -1,4 +1,4 @@
-"""Exercise live progress and saved history through the real eager Celery DAG."""
+"""Exercise live progress and saved history through the real eager workflow DAG."""
 from __future__ import annotations
 
 import os
@@ -19,13 +19,13 @@ sys.path.insert(0, sys.argv[1])
 from api.utils import run_workflow_common
 from api.workflow_api import WorkflowAPI
 from background_task.workflow_tasks import task_functions
-from celery_worker import app
+from workflow_runtime import workflow_runtime
 from models import Workflow, WorkflowRunRecord, create_tables, database
 from utilities.config import cache, config
 from worker.tasks import task
 
 create_tables()
-app.conf.update(task_always_eager=True, task_eager_propagates=False)
+workflow_runtime.configure(eager=True, eager_propagates=False)
 entered = {name: threading.Event() for name in ('left', 'right', 'fail')}
 release = {name: threading.Event() for name in entered}
 second_run = False

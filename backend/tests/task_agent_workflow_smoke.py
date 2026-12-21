@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["VECTORVEIN_OUTPUT_DIR"] = str(Path.cwd() / "exports")
 from models import WorkflowRunRecord, create_tables
-from celery_worker import app
+from workflow_runtime import workflow_runtime
 from utilities.config import cache
 from task_agent.store import BusinessStore, now
 from task_agent.workflows import WorkflowProvider, workflow_descriptor, workflow_run_views, resume_workflow, selected_workflows
@@ -17,7 +17,7 @@ from task_agent_workflow_fixture import create_workflow
 from vv_agent.session.providers import Accepted, Definitive, Unknown
 
 create_tables()
-app.conf.update(task_always_eager=True, task_eager_propagates=True)
+workflow_runtime.configure(eager=True, eager_propagates=True)
 root = Path.cwd() / "data" / "task-agent"
 store = BusinessStore(root / "tasks.db")
 timestamp = now()
@@ -77,7 +77,7 @@ assert isinstance(stopped, Definitive) and json.loads(stopped.result["content"])
 assert WorkflowRunRecord.select().count() == 2
 
 # A publish exception must never create or dispatch a second run on retry.
-with patch("celery_tasks.run_workflow.delay", side_effect=RuntimeError("lost publish acknowledgment")) as publish:
+with patch("background_task.workflow_tasks.run_workflow.delay", side_effect=RuntimeError("lost publish acknowledgment")) as publish:
     uncertain = provider.submit(plan("op3"), context=context)
     assert isinstance(uncertain, Accepted)
     assert isinstance(provider.submit(plan("op3"), context=context), Accepted)
@@ -104,7 +104,7 @@ assert WorkflowRunRecord.select().count() == 3
 # Stop remains unresolved while an admitted worker is still active.
 workflow.data.pop("changed")
 workflow.save()
-with patch("celery_tasks.run_workflow.delay"):
+with patch("background_task.workflow_tasks.run_workflow.delay"):
     running = provider.submit(plan("op5"), context=context)
     running_job = store.workflow_job(running.handle["job_id"])
     cache.set(f"workflow:record:{running_job['run_id']}:stop:active", 1)

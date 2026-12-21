@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from html import escape
 from pathlib import Path
 
@@ -20,14 +21,11 @@ _upgrade_backup_error = None
 try:
     from utilities.config import config, cache
     from models import create_tables, run_migrations
-    from celery_worker import CeleryWorkerManager
     from workflow_stream.server import WebSocketServer
     from fastapi_server import FastAPIServer
     from utilities.file_processing import static_file_server
     from utilities.general import LogServer, mprint
     from utilities.network import proxies_for_requests
-    from utilities.shortcuts import shortcuts_listener
-    from utilities.workflow import workflow_scheduler
 except UpgradeBackupError as exc:
     if __name__ != "__main__":
         raise
@@ -36,7 +34,12 @@ except UpgradeBackupError as exc:
 
 class MainServer:
     def __init__(self):
+        self._lifecycle_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._terminated_event = threading.Event()
+        self._terminate_thread: threading.Thread | None = None
         self._terminating = False
+        self._startup_thread: threading.Thread | None = None
         # Initialize debug and version info
         debug_flag_path = APP_ROOT / "DEBUG"
         version_path = APP_ROOT / "version.txt"
@@ -62,6 +65,10 @@ class MainServer:
         create_tables()
         from utilities.workflow_recovery import recover_interrupted_runs
         recover_interrupted_runs()
+        from workflow_runtime import cleanup_legacy_celery_artifacts
+        removed_legacy = cleanup_legacy_celery_artifacts(data_path, APP_ROOT)
+        if removed_legacy:
+            mprint(f"Cleaned legacy Celery artifacts: {', '.join(path.name for path in removed_legacy)}")
 
         mprint(f"TIKTOKEN_CACHE_DIR: {os.environ['TIKTOKEN_CACHE_DIR']}")
         mprint(f"Debug: {self.DEBUG}")
@@ -76,16 +83,13 @@ class MainServer:
         if "https" in _proxies_for_requests:
             os.environ["https_proxy"] = _proxies_for_requests["https"]
 
-        # Start existing services first
+        # Start fast core services required before creating the window.
         self.static_file_server = static_file_server
         self.static_file_server.start()
 
-        # Start Celery worker using new manager
-        self.celery_worker_manager = CeleryWorkerManager(concurrency=2)
-        self.celery_worker_manager.start()
-
-        self.workflow_scheduler = workflow_scheduler
-        self.workflow_scheduler.start()
+        self.workflow_runtime = None
+        self.workflow_scheduler = None
+        self.shortcuts_listener = None
 
         self.ws_server = WebSocketServer(host="localhost", start_port=8765)
         self.ws_server.start()
@@ -93,12 +97,6 @@ class MainServer:
 
         self.log_server = LogServer()
         self.log_server.start()
-
-        self.shortcuts_listener = shortcuts_listener
-        # Register shortcuts
-        from api.user_api import register_shortcuts
-
-        register_shortcuts()
 
         # Create API bridge for PyWebView
         from api_bridge import API
@@ -221,13 +219,6 @@ class MainServer:
         cache.set("api_server_host", self.api_server.host)
         cache.set("api_server_port", self.api_server.actual_port)
         cache.set("api_server_url", f"http://{self.api_server.host}:{self.api_server.actual_port}")
-        from knowledge_base import knowledge_service
-        try:
-            knowledge_service().start()
-        except Exception:
-            mprint.warning("Knowledge bases are unavailable (knowledge_unavailable). Retry from Knowledge bases.")
-        from task_agent.service import task_agent_service
-        task_agent_service().scheduler.start()
 
         # Configure WebView URL - use FastAPI server to serve frontend
         if self.DEBUG:
@@ -259,7 +250,7 @@ class MainServer:
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
 
         # Create WebView window with js_api support
-        self.window = webview.create_window(
+        window = webview.create_window(
             f"VectorVein v{VERSION}",
             url=url,
             js_api=api,
@@ -270,47 +261,170 @@ class MainServer:
             on_top=config.get("window.on_top", False),
             confirm_close=False,
         )
+        assert window is not None
+        self.window: Window | None = window
         from utilities.desktop_window import DesktopWindowController
-        self.desktop_window = DesktopWindowController(self.window)
-        self.window.events.before_show += self.desktop_window.start
-        self.window.events.closing += self.desktop_window.on_closing
-        self.window.events.closed += self.terminate
+        self.desktop_window = DesktopWindowController(window)
+        window.events.before_show += self.desktop_window.start
+        window.events.closing += self.desktop_window.on_closing
+        window.events.closed += self.terminate
 
-    def terminate(self):
-        """Terminate all services"""
-        if self._terminating:
+        # Start slower background daemons and warm up the Task Agent engine after window creation.
+        self._startup_thread = threading.Thread(
+            target=self._start_background_services,
+            daemon=True,
+            name="desktop-startup-services",
+        )
+        self._startup_thread.start()
+
+    def _run_if_active(self, label: str, action, *, on_cancel=None) -> None:
+        if self._stop_event.is_set():
             return
-
-        self._terminating = True
-        mprint("Terminating...")
         try:
-            if hasattr(self, "desktop_window"):
-                self.desktop_window.stop()
+            action()
+        except Exception as exc:
+            mprint.warning(f"{label} failed: {exc}")
+        finally:
+            if self._stop_event.is_set() and on_cancel is not None:
+                self._safe_shutdown_step(f"late {label}", on_cancel)
+
+    def _start_background_services(self):
+        def _start_task_agent():
+            from task_agent.service import task_agent_service
+            service = task_agent_service()
+            service.scheduler.start()
+            service.warm_up()
+
+        def _stop_task_agent():
             from task_agent.service import stop_task_agent_service
             stop_task_agent_service()
-            # Revoke retrieval and drain requests before closing their index owner.
-            self.api_server.stop()
+
+        def _start_knowledge():
+            from knowledge_base import knowledge_service
+            knowledge_service().start()
+
+        def _stop_knowledge():
             from knowledge_base import stop_knowledge_service
             stop_knowledge_service()
 
-            # Stop Celery worker manager
-            if hasattr(self, "celery_worker_manager"):
-                self.celery_worker_manager.stop()
+        def _start_shortcuts():
+            from utilities.shortcuts import shortcuts_listener
+            from api.user_api import register_shortcuts
+            self.shortcuts_listener = shortcuts_listener
+            register_shortcuts()
 
-            if hasattr(self, "workflow_scheduler"):
+        def _stop_shortcuts():
+            if self.shortcuts_listener is not None:
+                self.shortcuts_listener.stop()
+
+        def _start_workflow_runtime():
+            from workflow_runtime import workflow_runtime
+            workflow_runtime.start(max_workers=4)
+            self.workflow_runtime = workflow_runtime
+
+        def _stop_workflow_runtime():
+            from workflow_runtime import workflow_runtime
+            workflow_runtime.stop(timeout=2.0)
+
+        def _start_workflow_scheduler():
+            from utilities.workflow import workflow_scheduler
+            self.workflow_scheduler = workflow_scheduler
+            self.workflow_scheduler.start()
+
+        def _stop_workflow_scheduler():
+            if self.workflow_scheduler is not None:
                 self.workflow_scheduler.stop()
 
-            # Stop other services
-            config.close()
-            self.static_file_server.shutdown()
-            self.shortcuts_listener.stop()
-            self.ws_server.stop()
-            self.log_server.stop()
-            self.window = None
+        self._run_if_active("Task Agent background startup", _start_task_agent, on_cancel=_stop_task_agent)
+        if not self._stop_event.is_set():
+            try:
+                _start_knowledge()
+            except Exception:
+                mprint.warning("Knowledge bases are unavailable (knowledge_unavailable). Retry from Knowledge bases.")
+            finally:
+                if self._stop_event.is_set():
+                    self._safe_shutdown_step("late knowledge_service", _stop_knowledge)
+        self._run_if_active("Global shortcut registration", _start_shortcuts, on_cancel=_stop_shortcuts)
+        self._run_if_active("Workflow runtime startup", _start_workflow_runtime, on_cancel=_stop_workflow_runtime)
+        self._run_if_active("Workflow scheduler startup", _start_workflow_scheduler, on_cancel=_stop_workflow_scheduler)
 
+    @staticmethod
+    def _safe_shutdown_step(label: str, action) -> None:
+        try:
+            action()
+        except Exception as exc:
+            mprint.warning(f"Shutdown step '{label}' failed: {type(exc).__name__}: {exc}")
+
+    def terminate(self):
+        """Terminate all services cleanly in reverse dependency order."""
+        with self._lifecycle_lock:
+            if self._terminating:
+                already_terminating = True
+                terminate_thread = self._terminate_thread
+                startup_thread = None
+            else:
+                already_terminating = False
+                self._terminating = True
+                self._terminate_thread = threading.current_thread()
+                terminate_thread = self._terminate_thread
+                self._stop_event.set()
+                startup_thread = self._startup_thread
+
+        if already_terminating:
+            if terminate_thread is not threading.current_thread():
+                self._terminated_event.wait(timeout=30.0)
+            return
+
+        try:
+            mprint("Terminating...")
+            if startup_thread is not None and startup_thread.is_alive() and startup_thread is not threading.current_thread():
+                startup_thread.join(timeout=5)
+
+            if hasattr(self, "desktop_window"):
+                self._safe_shutdown_step("desktop_window", self.desktop_window.stop)
+
+            def _stop_task_agent():
+                from task_agent.service import stop_task_agent_service
+                stop_task_agent_service()
+
+            self._safe_shutdown_step("task_agent", _stop_task_agent)
+
+            if self.workflow_scheduler is not None:
+                self._safe_shutdown_step("workflow_scheduler", self.workflow_scheduler.stop)
+
+            # Revoke bridges and drain HTTP requests before stopping runtime and index owner.
+            self._safe_shutdown_step("api_server", self.api_server.stop)
+
+            def _stop_workflow_runtime():
+                from workflow_runtime import workflow_runtime
+                if not workflow_runtime.stop(timeout=5.0):
+                    mprint.warning("Workflow runtime did not fully drain before timeout during shutdown")
+
+            self._safe_shutdown_step("workflow_runtime", _stop_workflow_runtime)
+
+            def _stop_knowledge():
+                from knowledge_base import stop_knowledge_service
+                stop_knowledge_service()
+
+            self._safe_shutdown_step("knowledge_service", _stop_knowledge)
+            self._safe_shutdown_step("static_file_server", self.static_file_server.shutdown)
+            if self.shortcuts_listener is not None:
+                self._safe_shutdown_step("shortcuts_listener", self.shortcuts_listener.stop)
+            self._safe_shutdown_step("ws_server", self.ws_server.stop)
             mprint("Terminated.")
+            self._safe_shutdown_step("log_server", self.log_server.stop)
+            self._safe_shutdown_step("config", config.close)
+            self._safe_shutdown_step("cache", cache.close)
+
+            def _close_database():
+                from models import database
+                if not database.is_closed():
+                    database.close()
+
+            self._safe_shutdown_step("database", _close_database)
+            self.window = None
         finally:
-            self._terminating = False
+            self._terminated_event.set()
 
     @staticmethod
     def on_drop(e):
@@ -359,7 +473,8 @@ def main():
             "升级前自动备份失败，旧数据未迁移。请检查磁盘空间、目录权限，"
             "并关闭旧版程序后重试。\n\n" + str(exc)
         )
-        print(message, file=sys.stderr)
+        if sys.stderr is not None:
+            print(message, file=sys.stderr)
         webview.create_window(
             "VectorVein 升级已中止",
             html='<html lang="zh-CN"><meta charset="utf-8">'
@@ -371,9 +486,27 @@ def main():
         gui_backend = "qt" if sys.platform.startswith("linux") else None
         webview.start(gui=gui_backend, http_server=False)
         return 1
-    main_server.start()
+    try:
+        main_server.start()
+    finally:
+        main_server.terminate()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    exit_code = main()
+    # On Windows, pythonnet's atexit CLR shutdown deadlocks after WinForms/WebView2 closes,
+    # while skipping unload crashes CLR finalizers during Py_FinalizeEx. All app services,
+    # logs, config, cache, and SQLite connections are already closed cleanly by terminate().
+    if os.name == "nt" and "pythonnet" in sys.modules:
+        import logging
+
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                try:
+                    stream.flush()
+                except OSError:
+                    pass
+        os._exit(exit_code)
+    raise SystemExit(exit_code)

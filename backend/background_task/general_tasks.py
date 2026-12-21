@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 # @Author: Bi Ying
 # @Date:   2025-08-04
-# General Celery tasks (non-Qdrant tasks)
+# General background tasks executed on the in-process runtime
 
-from celery_worker import app, timer
+from workflow_runtime import RetryScheduled, timer, workflow_runtime
 
 from models import Workflow, WorkflowTemplate
 from utilities.general import mprint_with_name
@@ -14,7 +14,7 @@ from utilities.ai_utils import (
 mprint = mprint_with_name(name="General Tasks")
 
 
-@app.task(bind=True)
+@workflow_runtime.task(bind=True)
 @timer
 def update_workflow_tool_call_data(
     self,
@@ -39,7 +39,8 @@ def update_workflow_tool_call_data(
 
         mprint(f"Updated tool call data for {'workflow' if workflow_wid else 'template'}: {workflow_wid or template_tid}")
         return True
+    except RetryScheduled:
+        raise
     except Exception as e:
         mprint.error(f"Failed to update tool call data: {e}")
         self.retry(countdown=60, max_retries=3)
-        return False

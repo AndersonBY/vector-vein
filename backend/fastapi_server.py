@@ -29,6 +29,11 @@ mprint = mprint_with_name(name="FastAPI Server")
 
 
 class FastAPIServer:
+    def __new__(cls, *args, **kwargs):
+        instance = super().__new__(cls)
+        instance._stop_requested = Event()
+        return instance
+
     def __init__(self, host: str = "127.0.0.1", port: int = 8000):
         self.host = host
         self.port = port
@@ -37,6 +42,7 @@ class FastAPIServer:
         self.thread = None
         self.server = None
         self.server_started_event = Event()
+        self._stop_requested = Event()
 
     def setup_fastapi_app(self):
         self.fastapi_app = FastAPI(title="VectorVein Backend API")
@@ -53,14 +59,21 @@ class FastAPIServer:
         # Add basic API endpoints
         @self.fastapi_app.get("/health")
         async def health_check():
-            return {"status": "healthy", "timestamp": time.time(), "type": "desktop_api", "services": {"fastapi": "running", "celery": "running", "pywebview": "integrated"}}
+            from workflow_runtime import workflow_runtime
+            runtime_state = "running" if workflow_runtime.is_running else "idle"
+            return {
+                "status": "healthy",
+                "timestamp": time.time(),
+                "type": "desktop_api",
+                "services": {"fastapi": "running", "workflow_runtime": runtime_state, "pywebview": "integrated"},
+            }
 
         @self.fastapi_app.get("/api/info")
         async def api_info():
             return {
                 "server_type": "local_desktop",
                 "endpoints": {"workflow": "/api/workflow/*", "health": "/health", "static": "/static/*", "assets": "/assets/*"},
-                "task_queues": ["celery"],
+                "task_runtime": "in_process",
                 "documentation": "/docs",
             }
 
@@ -71,7 +84,9 @@ class FastAPIServer:
         self.workflow_run_record_api = WorkflowRunRecordAPI()
         self.workflow_run_schedule_api = WorkflowRunScheduleAPI()
         from task_agent.knowledge import install_knowledge_routes
+        from task_agent.workflow_bridge import install_workflow_bridge_routes
         install_knowledge_routes(self.fastapi_app)
+        install_workflow_bridge_routes(self.fastapi_app)
 
         # Add Workflow API endpoints
         self.setup_workflow_endpoints()
@@ -344,6 +359,9 @@ class FastAPIServer:
                 host=self.host,
                 port=self.port,
                 log_level="warning",  # Reduce log noise for desktop app
+                # Windowed PyInstaller builds set sys.stdout/sys.stderr to None; Uvicorn's
+                # default logging dictConfig calls sys.stdout.isatty() and crashes startup.
+                log_config=None,
             )
             # Prebind once so port=0 has no free-port race and LAN binds retain a
             # separate numeric loopback listener for private Agent retrieval.
@@ -353,6 +371,9 @@ class FastAPIServer:
             from task_agent.knowledge import knowledge_loopback_listener
             self._knowledge_bridge_url = knowledge_loopback_listener(primary, sockets)
             self.server = uvicorn.Server(config)
+            if self._stop_requested.is_set():
+                self.server.should_exit = True
+                return
 
             # Set up startup callback
             original_startup = self.server.startup
@@ -373,6 +394,7 @@ class FastAPIServer:
 
     def start(self):
         """Start FastAPI server in background thread"""
+        self._stop_requested.clear()
         self.server_started_event.clear()
         self.thread = Thread(target=self._run_server, daemon=True)
         self.thread.start()
@@ -384,7 +406,9 @@ class FastAPIServer:
             if self.server is None or not self.server.started:
                 raise RuntimeError("Desktop API server failed to start")
             from task_agent.knowledge import start_knowledge_bridge
+            from task_agent.workflow_bridge import start_workflow_bridge
             start_knowledge_bridge(self._knowledge_bridge_url)
+            start_workflow_bridge(self._knowledge_bridge_url)
             mprint(f"FastAPI server started at http://{self.host}:{self.actual_port}")
             mprint(f"API Documentation: http://{self.host}:{self.actual_port}/docs")
         else:
@@ -397,8 +421,11 @@ class FastAPIServer:
 
     def stop(self):
         """Stop FastAPI server"""
+        self._stop_requested.set()
         from task_agent.knowledge import stop_knowledge_bridge
+        from task_agent.workflow_bridge import stop_workflow_bridge
         stop_knowledge_bridge()
+        stop_workflow_bridge()
         if self.server is not None:
             self.server.should_exit = True
         if self.thread:

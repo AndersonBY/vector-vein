@@ -144,7 +144,7 @@ def test_connected_input_and_output(server):
     data["edges"] = [{"source": "source", "sourceHandle": "output", "target": "request", "targetHandle": "body"}, {"source": "request", "sourceHandle": "response_json", "target": "target", "targetHandle": "body"}]
     result = tools.http_request(data, "request")
     assert Workflow(result).get_node_field_value("target", "body")["body"] == "false"
-    assert tools.http_request.celery_task.name == "tasks.tools.http_request"
+    assert tools.http_request.name == "tasks.tools.http_request"
 
 
 def test_transport_error_hides_url_and_closes_client(monkeypatch):

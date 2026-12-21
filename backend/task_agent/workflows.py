@@ -286,8 +286,8 @@ def resume_workflow(store, task_id, payload):
         allowed.add(run_id)
         record = WorkflowRunRecord.get_or_none(WorkflowRunRecord.rid == run_id)
         if record:
-            from utilities.config import cache
-            pending.extend(cache.get(f"workflow:record:{run_id}:stop:children", []))
+            from utilities.workflow_stopping import get_children
+            pending.extend(get_children(record, run_id))
     if payload.get("run_id") not in allowed:
         raise ValueError("Workflow does not belong to this task")
     generation = payload.get("generation")

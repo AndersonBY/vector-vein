@@ -4,11 +4,10 @@
 # @Last Modified by:   Bi Ying
 # @Last Modified time: 2024-06-25 21:43:04
 from pathlib import Path
+import sys
 from urllib.parse import urlparse, parse_qs
 
-import yt_dlp
 from pathvalidate import sanitize_filename
-from bilili.api.acg_video import get_acg_video_subtitle
 
 from utilities.config import Settings
 from utilities.workflow import Workflow
@@ -16,6 +15,21 @@ from utilities.workflow_artifacts import register_artifact
 from utilities.general import mprint_with_name
 from utilities.network import crawl_text_from_url, new_httpx_client
 from worker.tasks import task, timer
+
+
+def get_acg_video_subtitle(avid: str = "", bvid: str = "", cid: str | int = ""):
+    from bilili.api.acg_video import get_acg_video_subtitle as _get_subtitle
+
+    return _get_subtitle(avid=avid, bvid=bvid, cid=str(cid))
+
+
+def __getattr__(name: str):
+    if name == "yt_dlp":
+        import yt_dlp as mod
+
+        globals()["yt_dlp"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 mprint = mprint_with_name(name="Web Crawlers Tasks")
@@ -153,7 +167,7 @@ def bilibili_crawler(
                 "merge_output_format": "mp4",
                 "post_hooks": [lambda path: register_artifact(workflow.data, node_id, path)],
             }
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with sys.modules[__name__].yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
 
             for path in output_folder.iterdir():
@@ -215,7 +229,7 @@ def youtube_crawler(
     comments_results = []
     for url in formatted_urls:
         ydl_opts = {"writeautomaticsub": True, "getcomments": get_comments}
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with sys.modules[__name__].yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
             if info is None:
                 title_results.append("")

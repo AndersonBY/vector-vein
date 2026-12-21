@@ -113,7 +113,7 @@ def main():
     from models import create_tables, Setting, Workflow as WorkflowModel, WorkflowRunRecord, database
     from utilities.config import DEFAULT_SETTINGS, cache, config
     from utilities.workflow import Workflow
-    from celery_worker import app
+    from workflow_runtime import workflow_runtime
     from background_task.workflow_tasks import run_workflow
 
     create_tables()
@@ -129,7 +129,7 @@ def main():
             "endpoints": ["demo"], "function_call_available": False, "response_format_available": True,
         }
         Setting.create(data=settings)
-        app.conf.update(task_always_eager=True, task_eager_propagates=True)
+        workflow_runtime.configure(eager=True, eager_propagates=True)
         source = destination / "input.xlsx"
         wb = openpyxl.Workbook()
         assert wb.active is not None
@@ -165,7 +165,7 @@ def main():
         with Image.open(destination / "neutral-report.png") as image:
             image.verify()
         manifest = {"python": sys.version.split()[0],
-                    "packages": {name: version(name) for name in ("vv-llm", "jsonschema", "matplotlib", "openpyxl", "python-docx", "celery")},
+                    "packages": {name: version(name) for name in ("vv-llm", "jsonschema", "matplotlib", "openpyxl", "python-docx")},
                     "input_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                     "model_transport": "local deterministic stub", "model_quality_evaluated": False,
                     "requests": StubModel.requests, "runs": records, "artifacts": ["neutral-report.xlsx", "neutral-report.docx", "neutral-report.png"]}

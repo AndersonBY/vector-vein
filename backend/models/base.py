@@ -21,7 +21,15 @@ from peewee import (
 from utilities.config import config
 
 
-database = SqliteDatabase(Path(config.data_path) / "my_database.db")
+database = SqliteDatabase(
+    Path(config.data_path) / "my_database.db",
+    pragmas={
+        "journal_mode": "wal",
+        "busy_timeout": 15000,
+        "synchronous": "full",
+    },
+    timeout=15,
+)
 
 SerializedModel: TypeAlias = dict[str, Any]
 SerializedModelList: TypeAlias = list[SerializedModel]

@@ -80,8 +80,15 @@ def recover_interrupted_runs():
         records = WorkflowRunRecord.select().where(WorkflowRunRecord.status.in_(("RUNNING", "QUEUED", "STOPPING")))
         for record in records:
             owners = record.data.get(OWNERS)
-            # Legacy records have no evidence of process ownership; do not guess.
-            if not isinstance(owners, list) or not owners or not all(owner_exited(owner) for owner in owners):
+            if isinstance(owners, list) and owners:
+                if not all(owner_exited(owner) for owner in owners):
+                    continue
+            elif record.data.get("_bridge_pending"):
+                submitters = record.data.get("_submitter_owners")
+                if not isinstance(submitters, list) or not submitters or not all(owner_exited(owner) for owner in submitters):
+                    continue
+            else:
+                # Legacy records have no evidence of process ownership; do not guess.
                 continue
             data = deepcopy(record.data)
             rid = record.rid.hex
@@ -95,6 +102,7 @@ def recover_interrupted_runs():
                 if entry.get("status") in ("RUNNING", "WAITING", "PENDING"):
                     update_timeline(data, node_id, "FAILED")
             data.pop("_batch_collecting", None)
+            data["_active_count"] = 0
             add_failure(data, {"node_id": "", "task_name": "workflow.run", "code": "WORKFLOW_INTERRUPTED",
                 "exception_type": "ExecutionInterrupted",
                 "message": "The execution process exited before the workflow finished. Completed outputs and files are retained."})

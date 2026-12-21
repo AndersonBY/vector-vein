@@ -217,7 +217,7 @@ def test_python_top_level_executes_once_and_batch_lengths_are_checked(isolated_n
 
 @pytest.mark.parametrize("exhausted", [False, True])
 def test_poll_retry_preserves_state_and_marks_exhaustion_failed(monkeypatch, isolated_nodes, exhausted):
-    from celery.exceptions import MaxRetriesExceededError, Retry
+    from workflow_runtime import MaxRetriesExceededError, RetryScheduled
     from worker.tasks import task, TaskRetry
 
     @task(max_retries=2)
@@ -228,9 +228,9 @@ def test_poll_retry_preserves_state_and_marks_exhaustion_failed(monkeypatch, iso
     calls = []
     def retry(**kwargs):
         calls.append(kwargs)
-        raise MaxRetriesExceededError() if exhausted else Retry()
-    monkeypatch.setattr(poll.celery_task, "retry", retry)
-    with pytest.raises(MaxRetriesExceededError if exhausted else Retry):
+        raise MaxRetriesExceededError() if exhausted else RetryScheduled(task_name=poll.name)
+    monkeypatch.setattr(poll, "schedule_retry", retry)
+    with pytest.raises(MaxRetriesExceededError if exhausted else RetryScheduled):
         poll(workflow_data("tools.poll"), "node")
     assert calls[0]["args"][0]["poll_count"] == 1
     assert "node_id" not in calls[0]["args"][0]

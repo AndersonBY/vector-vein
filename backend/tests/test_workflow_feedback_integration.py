@@ -35,11 +35,11 @@ from utilities.workflow_timeline import reset_run, initialize_timeline
 from worker.tasks import task
 from worker.tasks.control_flows import workflow_selector
 from background_task import workflow_tasks as runner
-from celery_worker import app
+from workflow_runtime import workflow_runtime
 from api.workflow_api import WorkflowAPI, WorkflowRunRecordAPI
 
 create_tables()
-app.conf.update(task_always_eager=True, task_eager_propagates=True)
+workflow_runtime.configure(eager=True, eager_propagates=True)
 called = []
 entered, release = threading.Event(), threading.Event()
 
@@ -135,7 +135,7 @@ try:
     def submit():
         barrier.wait()
         responses.append(answer(parallel, ('p1', 'one'), ('p2', 'two'))['status'])
-    with patch('celery_tasks.run_workflow.delay', side_effect=lambda snapshot: dispatched.append(deepcopy(snapshot))):
+    with patch('background_task.workflow_tasks.run_workflow.delay', side_effect=lambda snapshot: dispatched.append(deepcopy(snapshot))):
         threads = [threading.Thread(target=submit) for _ in range(2)]
         for candidate in threads: candidate.start()
         for candidate in threads: candidate.join(10)
@@ -157,7 +157,7 @@ try:
     runner.run_workflow.run(raced_data)
     gate = threading.Barrier(2)
     queued = []
-    with patch('celery_tasks.run_workflow.delay',side_effect=lambda snapshot: queued.append(deepcopy(snapshot))):
+    with patch('background_task.workflow_tasks.run_workflow.delay',side_effect=lambda snapshot: queued.append(deepcopy(snapshot))):
         contender=threading.Thread(target=lambda: (gate.wait(),answer(raced,('race-feedback','accepted'))))
         contender.start();gate.wait();request_stop(raced.rid.hex);contender.join(10)
     for snapshot in queued: runner.run_workflow.run(snapshot)
@@ -184,7 +184,7 @@ try:
         'task_name':'control_flows.workflow_selector','template':{'input':{'value':'review'},'template':{'value':''},
         'llm_model':{'value':''},'workflow_ids':{'value':[{'id':child_model.wid.hex}]},'output':{'value':'','is_output':True}}}}
     parent, parent_data = create([selector, node('parent-after')], [edge('selector','parent-after')])
-    with patch.object(workflow_selector.celery_task, 'retry', side_effect=AssertionError('paused child cannot consume retries')):
+    with patch.object(workflow_selector, 'schedule_retry', side_effect=AssertionError('paused child cannot consume retries')):
         runner.run_workflow.run(parent_data)
     paused = saved(parent)
     assert paused.status == 'PAUSED', paused.data
@@ -199,7 +199,7 @@ try:
     recovery, recovery_data = create([node('recover-feedback',True),node('recover-after')],[edge('recover-feedback','recover-after')])
     runner.run_workflow.run(recovery_data)
     old_delivery = []
-    with patch('celery_tasks.run_workflow.delay', side_effect=lambda snapshot: (old_delivery.append(deepcopy(snapshot)), (_ for _ in ()).throw(ConnectionError('publish uncertain')))[1]):
+    with patch('background_task.workflow_tasks.run_workflow.delay', side_effect=lambda snapshot: (old_delivery.append(deepcopy(snapshot)), (_ for _ in ()).throw(ConnectionError('publish uncertain')))[1]):
         assert answer(recovery,('recover-feedback','keep accepted answer'))['status'] == 500
     ready = saved(recovery)
     assert ready.status == 'PAUSED' and ready.data['feedback_resume_ready']
@@ -268,8 +268,8 @@ sys.path.insert(0, sys.argv[1])
 from models import Workflow as Model, WorkflowRunRecord, create_tables, database
 from utilities.config import cache, config
 from api.utils import run_workflow_common
-from celery_worker import app
-app.conf.update(task_always_eager=True, task_eager_propagates=True)
+from workflow_runtime import workflow_runtime
+workflow_runtime.configure(eager=True, eager_propagates=True)
 create_tables()
 def node(identity, kind, function, fields):
     return {'id':identity,'type':kind,'category':'tools','data':{'task_name':function,'template':{key:{'value':value} for key,value in fields.items()}}}
@@ -296,8 +296,8 @@ sys.path.insert(0,sys.argv[1])
 from models import WorkflowRunRecord,database
 from utilities.config import cache,config
 from api.workflow_api import WorkflowAPI
-from celery_worker import app
-app.conf.update(task_always_eager=True,task_eager_propagates=True)
+from workflow_runtime import workflow_runtime
+workflow_runtime.configure(eager=True, eager_propagates=True)
 rid=Path('rid.txt').read_text()
 record=WorkflowRunRecord.get_by_id(rid)
 assert record.status=='PAUSED'

@@ -81,7 +81,7 @@ later resume.
 ## Verification and limits
 
 `backend/tests/test_workflow_feedback_integration.py` exercises the actual task
-wrappers and Celery runner against disposable SQLite storage, including
+wrappers and in-process workflow runner against disposable SQLite storage, including
 sequential and parallel checkpoints, draining, retained outputs, exact-set
 validation, concurrent submissions, old chain generations, conditional skips,
 nested selector pause/resume, publish recovery, stop, and a new-process resume

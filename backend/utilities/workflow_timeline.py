@@ -10,6 +10,37 @@ from utilities.config import cache
 TTL = 24 * 60 * 60
 logger = logging.getLogger(__name__)
 _CACHE_ERRORS = (OSError, sqlite3.Error, RuntimeError, AttributeError, LookupError, TypeError, ValueError)
+_TERMINAL_NODE_STATUSES = frozenset({"SUCCEEDED", "FAILED", "SKIPPED", "STOPPED"})
+_STATUS_RANK = {
+    "PENDING": 0,
+    "RUNNING": 1,
+    "WAITING": 1,
+    "SUCCEEDED": 2,
+    "FAILED": 2,
+    "SKIPPED": 2,
+    "STOPPED": 2,
+}
+
+
+def _merge_entry(existing, incoming):
+    if not isinstance(existing, dict):
+        return deepcopy(incoming) if isinstance(incoming, dict) else existing
+    if not isinstance(incoming, dict):
+        return existing
+    existing_status = existing.get("status")
+    incoming_status = incoming.get("status")
+    # Monotonic rule: a stale cached nonterminal entry must never overwrite a durable terminal entry.
+    if existing_status in _TERMINAL_NODE_STATUSES and incoming_status not in _TERMINAL_NODE_STATUSES:
+        return existing
+    if incoming_status in _TERMINAL_NODE_STATUSES and existing_status not in _TERMINAL_NODE_STATUSES:
+        return deepcopy(incoming)
+    if existing_status in _TERMINAL_NODE_STATUSES and incoming_status in _TERMINAL_NODE_STATUSES:
+        existing_done = existing.get("finished_at") or 0
+        incoming_done = incoming.get("finished_at") or 0
+        return deepcopy(incoming) if incoming_done > existing_done else existing
+    if _STATUS_RANK.get(incoming_status, -1) < _STATUS_RANK.get(existing_status, -1):
+        return existing
+    return deepcopy(incoming)
 
 
 def _key(data):
@@ -31,7 +62,14 @@ def _entry(node):
 
 def reset_run(data):
     data.pop("_execution_owners", None)
-    for key in ("failures", "error_task", "error_type", "skipped_nodes", "node_run_time", "node_timeline", "original_workflow_data", "async_tasks", "__node_id_map", "_batch_collecting", "pending_feedback_nodes", "pending_feedback_runs", "feedback_answers", "feedback_generation", "_feedback_waiting", "feedback_resume_ready", "feedback_submissions"):
+    for key in (
+        "failures", "error_task", "error_type", "skipped_nodes", "skipped_branch_handles", "node_run_time", "node_timeline",
+        "original_workflow_data", "async_tasks", "__node_id_map", "_batch_collecting",
+        "pending_feedback_nodes", "pending_feedback_runs", "feedback_answers", "feedback_generation",
+        "_feedback_waiting", "feedback_resume_ready", "feedback_submissions",
+        "_active_count", "_child_runs", "_parent_run", "_admitted_generations",
+        "_task_agent_submission", "_bridge_pending", "_submitter_owners",
+    ):
         data.pop(key, None)
     for node in data.get("nodes", []):
         node.setdefault("data", {})["artifacts"] = []
@@ -58,7 +96,10 @@ def read_timeline(data):
     key = _key(data)
     try:
         if key:
-            result.update(cache.get(key, {}))
+            cached = cache.get(key, {})
+            if isinstance(cached, dict):
+                for node_id, entry in cached.items():
+                    result[node_id] = _merge_entry(result.get(node_id), entry)
     except _CACHE_ERRORS as exc:
         logger.warning("Failed to read workflow timeline cache for key=%s (%s)", key, type(exc).__name__)
     return result
@@ -122,9 +163,15 @@ def _update_timeline(data, node_id, status):
         return
     try:
         with cache.transact():
-            merged = update(cache.get(key, {}))
+            cached = cache.get(key, {})
+            merged = deepcopy(cached) if isinstance(cached, dict) else {}
+            for tid, entry in local.items():
+                merged[tid] = _merge_entry(merged.get(tid), entry)
+            merged = update(merged)
             cache.set(key, merged, TTL)
-        data["node_timeline"] = merged
+        for tid, entry in merged.items():
+            local[tid] = _merge_entry(local.get(tid), entry)
+        data["node_timeline"] = local
     except _CACHE_ERRORS as exc:
         logger.warning(
             "Failed to persist workflow timeline transaction for key=%s node_id=%s (%s)",

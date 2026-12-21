@@ -8,13 +8,14 @@ Each executing process holds a kernel file lock for its lifetime under
 owner; starting a new run clears inherited ownership. Windows uses byte-range
 locking and Unix uses `flock`; process exit releases either lock automatically.
 
-Desktop startup reconciles runs before starting Celery and the scheduler. A
+Desktop startup reconciles runs before starting the workflow runtime and scheduler. A
 `RUNNING`, `QUEUED`, or `STOPPING` run becomes `FAILED` with failure code
 `WORKFLOW_INTERRUPTED` only when every recorded owner has provably exited.
 Completed node snapshots, output fields, artifacts, and timing are retained;
 unfinished timeline entries become failed. Stale active counts are cleared.
 Registered parents observe the child's failure through existing propagation.
-Late broker deliveries are rejected by the terminal-state admission guard.
+In-memory executor queues are not replayed across restarts, and any late task
+dispatch is rejected by the terminal-state admission guard.
 
 Live owners, invalid ownership markers, inaccessible locks, legacy records with
 no owners, paused feedback checkpoints, and terminal runs are preserved.

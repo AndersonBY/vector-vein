@@ -71,7 +71,7 @@ def test_saved_node_identities_remain_registered(adapter):
     functions = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
     for name in ("add_data", "delete_data", "search_data"):
         assert [decorator.id for decorator in functions[name].decorator_list] == ["task", "timer"]
-        assert getattr(adapter, name).celery_task.name == f"tasks.vector_db.{name}"
+        assert getattr(adapter, name).name == f"tasks.vector_db.{name}"
     assert "UserVectorDatabase" not in source
     assert "background_task" not in source
 

@@ -44,10 +44,13 @@ def conditional(
     workflow = Workflow(workflow_data)
     selected_handle, selected_value, active_handles = resolve_conditional_branch(workflow, node_id)
 
+    skipped_handles: list[str] = []
     for handle in active_handles:
         workflow.update_node_field_value(node_id, handle, selected_value if handle == selected_handle else "")
         if handle != selected_handle:
-            workflow.mark_branch_skipped(node_id, handle)
+            skipped_handles.append(handle)
+    if skipped_handles:
+        workflow.mark_branches_skipped(node_id, skipped_handles)
 
     workflow.update_node_field_value(node_id, "output", selected_value)
 
@@ -471,7 +474,7 @@ def workflow_loop(
             input_fields.setdefault(field_original_node_id, {})[field] = field_value
 
         workflow_model = WorkflowModel.get(WorkflowModel.wid == workflow_id)
-        _workflow_data = workflow_model.data
+        _workflow_data = deepcopy(workflow_model.data)
         data = {"input_fields": input_fields}
         for _node_id, node_fields in data["input_fields"].items():
             for original_node in _workflow_data["nodes"]:
@@ -577,7 +580,7 @@ def workflow_loop(
                     input_fields.setdefault(field_original_node_id, {})[field] = field_value
 
             workflow_model = WorkflowModel.get(WorkflowModel.wid == workflow_id)
-            _workflow_data = workflow_model.data
+            _workflow_data = deepcopy(workflow_model.data)
             data = {"input_fields": input_fields}
             for _node_id, node_fields in data["input_fields"].items():
                 for original_node in _workflow_data["nodes"]:

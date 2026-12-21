@@ -66,24 +66,19 @@ def node(identity, kind, task_name, values, outputs):
 
 def execute(definition):
     from background_task.workflow_tasks import run_workflow
-    from celery_worker import app
     from models import Workflow as WorkflowModel, WorkflowRunRecord, create_tables, database
+    from workflow_runtime import workflow_runtime
 
     create_tables()
     model = WorkflowModel.create(title="HTTP integration", data=deepcopy(definition))
     record = WorkflowRunRecord.create(workflow=model, data=deepcopy(definition), status="RUNNING", run_from="CLI")
     data = deepcopy(definition)
     data.update(wid=model.wid.hex, rid=record.rid.hex)
-    original_eager = app.conf.task_always_eager
-    original_propagates = app.conf.task_eager_propagates
-    app.conf.update(task_always_eager=True, task_eager_propagates=False)
-    try:
+    with workflow_runtime.eager_mode(propagates=False):
         try:
             run_workflow.run(data).get(propagate=True)
         except Exception:
             pass
-    finally:
-        app.conf.update(task_always_eager=original_eager, task_eager_propagates=original_propagates)
     database.close()
     return WorkflowRunRecord.get_by_id(record.rid)
 

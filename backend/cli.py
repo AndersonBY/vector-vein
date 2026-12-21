@@ -145,14 +145,12 @@ def record_result(record, full=False):
 
 
 def execute(args):
+    if args.group == "init":
+        return {"workspace": str(Path.cwd()), "version": version()}, 0
     from api.workflow_api import WorkflowAPI
     from models import Workflow as WorkflowModel, WorkflowRunRecord
     from utilities.workflow import WorkflowData
-    from celery_worker import app
-    from background_task.workflow_tasks import run_workflow
     api = WorkflowAPI()
-    if args.group == "init":
-        return {"workspace": str(Path.cwd()), "version": version()}, 0
     if args.command == "list":
         data = checked(api.list({"search_text": args.search, "page_size": args.limit}))
         return {"total": data["total"], "workflows": [{k: row[k] for k in ("wid", "title", "version", "status")} for row in data["workflows"]]}, 0
@@ -211,20 +209,22 @@ def execute(args):
     record.save()
     initialize_timeline(data)
     print(json.dumps({"event": "run_started", "rid": record.rid.hex}), file=sys.stderr, flush=True)
-    app.conf.update(task_always_eager=True, task_eager_propagates=False)
-    try:
-        # The same Celery chain runs synchronously; a separate broker worker is unnecessary.
-        result = run_workflow.run(data)
-        if not isinstance(result, dict):
-            result.get(propagate=True)
-    except (Exception, KeyboardInterrupt) as exc:
-        record = WorkflowRunRecord.get_by_id(record.rid)
-        if record.status not in ("FAILED", "STOPPING", "STOPPED", "PAUSED"):
-            from utilities.workflow import Workflow
-            from utilities.workflow_errors import add_failure, node_failure
-            failed_data = {**record.data, "rid": record.rid.hex}
-            add_failure(failed_data, node_failure(exc, failed_data, task_name="workflow.run"))
-            Workflow(failed_data).report_workflow_status(500, "workflow.run")
+    from workflow_runtime import workflow_runtime
+    from background_task.workflow_tasks import run_workflow
+    with workflow_runtime.eager_mode(propagates=False):
+        try:
+            # Execute the workflow chain synchronously in-process.
+            result = run_workflow.run(data)
+            if not isinstance(result, dict):
+                result.get(propagate=True)
+        except (Exception, KeyboardInterrupt) as exc:
+            record = WorkflowRunRecord.get_by_id(record.rid)
+            if record.status not in ("FAILED", "STOPPING", "STOPPED", "PAUSED"):
+                from utilities.workflow import Workflow
+                from utilities.workflow_errors import add_failure, node_failure
+                failed_data = {**record.data, "rid": record.rid.hex}
+                add_failure(failed_data, node_failure(exc, failed_data, task_name="workflow.run"))
+                Workflow(failed_data).report_workflow_status(500, "workflow.run")
     record = WorkflowRunRecord.get_by_id(record.rid)
     return record_result(record, args.full), 0 if record.status == "FINISHED" else 1
 
@@ -249,6 +249,8 @@ def main(argv=None):
     code = 2
     try:
         if args.group == "task-agent" and args.command == "serve":
+            from task_agent.workflow_bridge import consume_inherited_workflow_bridge
+            consume_inherited_workflow_bridge()
             from task_agent.server import serve
             return serve()
         with contextlib.redirect_stdout(sys.stderr):
@@ -271,6 +273,9 @@ def main(argv=None):
         elif isinstance(exc, (UpgradeBackupError, ValueError, FileNotFoundError)):
             result["message"] = str(exc)
     finally:
+        if "workflow_runtime" in sys.modules:
+            from workflow_runtime import workflow_runtime
+            workflow_runtime.stop()
         if "utilities.config" in sys.modules:
             from utilities.config import cache, config
             from models import database

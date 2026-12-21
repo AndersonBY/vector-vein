@@ -21,13 +21,13 @@ sys.path.insert(0, sys.argv[1])
 from api.utils import run_workflow_common
 from api.workflow_api import WorkflowRunRecordAPI
 from background_task.workflow_tasks import task_functions
-from celery_worker import app
+from workflow_runtime import workflow_runtime
 from models import Workflow, WorkflowRunRecord, create_tables, database
 from utilities.config import cache, config
 from worker.tasks import task
 
 create_tables()
-app.conf.update(task_always_eager=True, task_eager_propagates=False)
+workflow_runtime.configure(eager=True, eager_propagates=False)
 blocked, release = threading.Event(), threading.Event()
 fail = False
 @task

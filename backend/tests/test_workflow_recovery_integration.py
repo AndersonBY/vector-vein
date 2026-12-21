@@ -94,7 +94,7 @@ try:
     def fast(data):
         assert WorkflowRunRecord.get_by_id(data['rid']).status == 'RUNNING'
         Execution(data).report_workflow_status(200)
-    with patch('celery_tasks.run_workflow.delay', side_effect=fast):
+    with patch('background_task.workflow_tasks.run_workflow.delay', side_effect=fast):
         rid=run_workflow_common({'nodes':[],'edges':[]},workflow,run_from='WEB')
     assert WorkflowRunRecord.get_by_id(rid).data[OWNERS]==[process_owner()]
     assert WorkflowRunRecord.get_by_id(rid).status=='FINISHED'

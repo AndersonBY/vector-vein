@@ -58,7 +58,7 @@ try:
             # Stub optional desktop dependencies; execute the actual MainServer
             # constructor and entrypoint without native windows or services.
             names = [
-                "webview", "webview.dom", "webview.window", "celery_worker",
+                "webview", "webview.dom", "webview.window", "workflow_runtime",
                 "workflow_stream.server", "fastapi_server", "tts_server.server",
                 "utilities.file_processing", "utilities.general",
                 "utilities.network", "utilities.shortcuts", "utilities.workflow",
@@ -73,7 +73,8 @@ try:
                 create.assert_not_called()
                 router.assert_not_called()
                 stubs["utilities.file_processing"].static_file_server.start.assert_not_called()
-                stubs["celery_worker"].CeleryWorkerManager.assert_not_called()
+                stubs["workflow_runtime"].workflow_runtime.start.assert_not_called()
+                stubs["workflow_runtime"].cleanup_legacy_celery_artifacts.assert_not_called()
                 stubs["utilities.workflow"].workflow_scheduler.start.assert_not_called()
                 stubs["utilities.workflow_recovery"].recover_interrupted_runs.assert_not_called()
                 stubs["webview"].create_window.assert_called_once()
@@ -156,7 +157,7 @@ with patch.object(backup, "_create", fail), patch.dict(sys.modules, stubs):
     assert "utilities.config.cache" not in sys.modules
     assert "utilities.config.settings" not in sys.modules
     assert "models" not in sys.modules
-    assert "celery_worker" not in sys.modules
+    assert "workflow_runtime" not in sys.modules
     assert database.read_bytes() == before
     assert config.read_bytes() == original_config
     assert not (data / "cache").exists()

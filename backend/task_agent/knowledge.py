@@ -13,9 +13,6 @@ import socket
 from urllib.parse import urlsplit
 
 import httpx
-from vv_agent import FunctionTool
-from vv_agent.tools.metadata import ToolMetadata
-from vv_agent.tools.outputs import ToolOutputError, ToolOutputJson
 
 from knowledge_base.storage import KnowledgeError
 from knowledge_base.query import INVALID_QUERY_MESSAGE, validate_query
@@ -286,6 +283,10 @@ def _bridge_request(operation, payload):
 
 
 def knowledge_tools(task_root, task_id, snapshot):
+    from vv_agent import FunctionTool
+    from vv_agent.tools.metadata import ToolMetadata
+    from vv_agent.tools.outputs import ToolOutputError, ToolOutputJson
+
     store = BusinessStore(Path(task_root) / "tasks.db")
     task = store.get_task(task_id)
     mounts = validate_frozen_knowledge(snapshot, task["config_snapshot"] if task else None)

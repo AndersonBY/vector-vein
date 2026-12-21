@@ -1,6 +1,6 @@
 # Workflow CLI
 
-Run `pdm run cli` in backend, or use the console executable `VectorVeinCLI` included beside the desktop executable in CLI-enabled builds. Commands write UTF-8 JSON to stdout; progress goes to stderr. No desktop window or separate Celery worker is required.
+Run `pdm run cli` in backend, or use the console executable `VectorVeinCLI` included beside the desktop executable in CLI-enabled builds. Commands write UTF-8 JSON to stdout; progress goes to stderr. No desktop window or external broker/worker is required.
 
 The desktop starts `VectorVeinCLI --workspace WORKSPACE task-agent serve` as a child process. Its stdout is reserved for vv-agent App Server v5 JSON-RPC messages. The server uses the independent `data/task-agent/sessions-s1.db` session store and does not initialize the workflow database. Desktop-owned task history is projected separately into `data/task-agent/tasks.db`.
 

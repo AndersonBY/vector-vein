@@ -5,9 +5,12 @@
 # @Last Modified time: 2024-07-01 18:31:32
 from copy import deepcopy
 from datetime import datetime
+import logging
+import sqlite3
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from diskcache import Timeout as CacheTimeout
 from peewee import fn
 
 from models import (
@@ -29,7 +32,20 @@ from utilities.workflow_artifacts import get_run_artifacts, open_run_artifact
 from utilities.workflow import WorkflowData, validate_cron_expression, get_next_run_time
 from utilities.workflow.scheduler import normalize_recurrence
 from utilities.file_processing import static_file_server
-from celery_tasks import update_workflow_tool_call_data
+
+
+logger = logging.getLogger(__name__)
+_TERMINAL_RUN_STATUSES = ("FINISHED", "FAILED", "STOPPED")
+
+
+def _has_nonterminal_parent(record: WorkflowRunRecord) -> bool:
+    from utilities.workflow_stopping import get_parent
+
+    parent_rid = get_parent(record, record.rid.hex)
+    if not isinstance(parent_rid, str) or not parent_rid:
+        return False
+    parent = WorkflowRunRecord.get_or_none(WorkflowRunRecord.rid == parent_rid)
+    return parent is not None and parent.status not in _TERMINAL_RUN_STATUSES
 
 
 def copy_images(images):
@@ -159,6 +175,8 @@ class WorkflowAPI:
         workflow.save()
 
         if payload.get("refresh_tool_data", True):
+            from background_task.general_tasks import update_workflow_tool_call_data
+
             update_workflow_tool_call_data.delay(workflow_wid=workflow.wid.hex, force=title_changed)
 
         return JResponse(data=model_serializer(workflow, manytomany=True))
@@ -254,12 +272,31 @@ class WorkflowAPI:
         return JResponse(data=model_serializer(workflow, manytomany=True))
 
     def trash_purge(self, payload):
-        status, msg, workflow = get_user_object_general(Workflow, wid=payload.get("wid", None))
-        if status != 200 or not isinstance(workflow, Workflow):
-            return JResponse(status=status, msg=msg)
+        from utilities.workflow_stopping import get_active_count
 
-        workflow.tags.clear()
-        workflow.delete_instance(recursive=True, delete_nullable=True)
+        with cache.transact():
+            status, msg, workflow = get_user_object_general(Workflow, wid=payload.get("wid", None))
+            if status != 200 or not isinstance(workflow, Workflow):
+                return JResponse(status=status, msg=msg)
+
+            has_active_runs = (
+                WorkflowRunRecord.select()
+                .where(
+                    WorkflowRunRecord.workflow == workflow,
+                    ~WorkflowRunRecord.status.in_(_TERMINAL_RUN_STATUSES),
+                )
+                .exists()
+            )
+            if has_active_runs:
+                return JResponse(status=409, msg="Cannot purge a workflow with active or paused runs")
+            for record in WorkflowRunRecord.select().where(WorkflowRunRecord.workflow == workflow):
+                if _has_nonterminal_parent(record):
+                    return JResponse(status=409, msg="Cannot purge a workflow referenced by an active parent run")
+                if get_active_count(record, record.rid.hex) > 0:
+                    return JResponse(status=409, msg="Cannot purge a workflow with unresolved active execution leases")
+
+            workflow.tags.clear()
+            workflow.delete_instance(recursive=True, delete_nullable=True)
         return JResponse()
 
     def run(self, payload):
@@ -422,8 +459,8 @@ def _artifact_snapshot(record):
             finished = cache.get(f"workflow:record:finished_nodes:{record.rid.hex}", [])
             by_id = {node.get("id"): node for node in finished if isinstance(node, dict)}
             snapshot["nodes"] = [by_id.pop(node.get("id"), node) for node in snapshot.get("nodes", [])] + list(by_id.values())
-        except Exception:
-            pass
+        except (OSError, sqlite3.Error, CacheTimeout) as exc:
+            logger.warning("Failed to load cached finished nodes for rid=%s (%s)", record.rid.hex, type(exc).__name__)
         snapshot["node_timeline"] = read_timeline({**snapshot, "rid": record.rid.hex})
     return snapshot
 
@@ -528,14 +565,23 @@ class WorkflowRunRecordAPI:
         )
 
     def delete(self, payload):
-        status, msg, record = get_user_object_general(
-            WorkflowRunRecord,
-            rid=payload.get("rid", None),
-        )
-        if status != 200 or not isinstance(record, WorkflowRunRecord):
-            return JResponse(status=status, msg=msg)
+        from utilities.workflow_stopping import get_active_count
 
-        record.delete_instance()
+        with cache.transact():
+            status, msg, record = get_user_object_general(
+                WorkflowRunRecord,
+                rid=payload.get("rid", None),
+            )
+            if status != 200 or not isinstance(record, WorkflowRunRecord):
+                return JResponse(status=status, msg=msg)
+            if record.status not in _TERMINAL_RUN_STATUSES:
+                return JResponse(status=409, msg="Cannot delete an active or paused workflow run")
+            if _has_nonterminal_parent(record):
+                return JResponse(status=409, msg="Cannot delete a workflow run referenced by an active parent run")
+            if get_active_count(record, record.rid.hex) > 0:
+                return JResponse(status=409, msg="Cannot delete a workflow run with active execution leases")
+
+            record.delete_instance()
         return JResponse()
 
     def rerun(self, payload):

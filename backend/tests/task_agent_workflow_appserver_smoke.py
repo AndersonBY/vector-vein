@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["VECTORVEIN_OUTPUT_DIR"] = str(Path.cwd() / "exports")
 from cli import initialize
 from models import Setting, WorkflowRunRecord
-from celery_worker import CeleryWorkerManager
+from workflow_runtime import workflow_runtime
 from task_agent.service import TaskAgentService
 from task_agent_workflow_fixture import create_workflow
 
@@ -22,8 +22,7 @@ setting.data["llm_settings"]["backends"]["deepseek"] = deepcopy(setting.data["ll
 setting.save()
 workflow = create_workflow()
 service = TaskAgentService(Path.cwd())
-worker = CeleryWorkerManager(concurrency=1)
-worker.start()
+workflow_runtime.start(max_workers=2)
 service.save_profile({"permission_mode": "ask", "agent_id": "wf", "name": "Workflow check", "instructions": "Call the workflow.", "workflow_ids": [workflow.wid.hex], "max_cycles": 5})
 
 def start(tid):
@@ -82,4 +81,4 @@ try:
     Path("workflow-bridge-report.json").write_text(json.dumps({"passed": True, "runs": WorkflowRunRecord.select().count()}), encoding="utf-8")
 finally:
     service.stop()
-    worker.stop()
+    workflow_runtime.stop()

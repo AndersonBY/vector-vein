@@ -4,7 +4,7 @@ Canonical repository routing map for AI coding agents working in `vector-vein`. 
 
 ## 1. Repository Layout
 
-- `backend/` — Python 3.14 (`>=3.14,<3.15`) desktop runtime (`pywebview`, FastAPI/Uvicorn, Celery/diskcache, Peewee/SQLite, embedded Qdrant, `vv-agent==1.3.0`, `vv-llm==0.10.13`, `mcp==2.3.0`).
+- `backend/` — Python 3.14 (`>=3.14,<3.15`) desktop runtime (`pywebview`, FastAPI/Uvicorn, stdlib in-process `workflow_runtime`/diskcache, Peewee/SQLite, embedded Qdrant, `vv-agent==1.3.0`, `vv-llm==0.10.13`, `mcp==2.3.0`).
   - `backend/main.py` / `backend/run_fullstack_dev.py` — desktop and full-stack dev entrypoints.
   - `backend/cli.py` — headless workflow CLI (`pdm run cli`).
   - `backend/api/` — HTTP/IPC handlers exposed to the Vue frontend.
