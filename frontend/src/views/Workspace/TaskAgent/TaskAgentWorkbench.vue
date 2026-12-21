@@ -16,6 +16,7 @@ import UploaderFieldUse from '@/components/workspace/UploaderFieldUse.vue'
 import AttachmentsList from '@/components/workspace/AttachmentsList.vue'
 import { DoubleRight, Link, Send, MenuUnfoldOne, Edit, Search, Tool, Close, Delete, Down, Refresh, Undo } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
+import { seedTaskDetail } from '@/utils/taskAgentSeed'
 import { formatIntegrationError } from '@/utils/taskAgentErrors'
 import { getChatModelOptions } from '@/utils/common'
 import { validModelPair } from '@/utils/modelPreferences'
@@ -317,6 +318,12 @@ const submitTask = async () => {
     attachments.value = []
     mcpOverride.value = null
     inputId.value = uuidv4().replaceAll('-', '')
+    seedTaskDetail(response.data.task.tid, response.data)
+    try {
+      window.dispatchEvent?.(new CustomEvent('task-agent-tasks-changed', {
+        detail: { taskId: response.data.task.tid, action: 'create', task: response.data.task },
+      }))
+    } catch { /* Non-DOM test environment. */ }
     await router.push({ name: 'taskAgentDetail', params: { taskId: response.data.task.tid } })
   } catch {
     message.error(t('workspace.taskAgentSpace.create_failed'))
@@ -363,7 +370,7 @@ onMounted(async () => {
     resizeObserver.observe(layout.value)
   }
   loadProject(); loadRecent(); loadMcpTools()
-  await modelCatalog.ensureLoaded(true)
+  await modelCatalog.ensureLoaded()
   try {
     const response = await taskAgentAPI('profiles')
     if (response.status === 200 && response.data.agents) {

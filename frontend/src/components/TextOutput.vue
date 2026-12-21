@@ -198,6 +198,19 @@ onBeforeUnmount(() => { alive = false; cleanup() })
 </template>
 
 <style>
+.markdown-body {
+  background-color: transparent !important;
+  color: var(--vv-text-primary, inherit);
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
 .markdown-body .code-block {
   margin: 1em 0;
   overflow: hidden;

@@ -1,6 +1,5 @@
 <script setup>
 import { PlayOne } from '@/icons'
-import IconButton from '@/components/IconButton.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { settingAPI } from '@/api/user'
@@ -38,22 +37,43 @@ const { state, submit } = useModelEndpointTest(() => ({
 
 <template>
   <section class="model-endpoint-test" :class="{ compact }" :aria-label="t('settings.test_model_endpoint')">
-    <a-typography-title v-if="!compact" :level="5">{{ t('settings.test_model_endpoint') }}</a-typography-title>
-    <a-typography-paragraph v-if="!compact" type="secondary">{{ t('settings.model_test_tip') }}</a-typography-paragraph>
+    <header v-if="!compact" class="model-test-header">
+      <a-typography-title :level="5" class="model-test-title">{{ t('settings.test_model_endpoint') }}</a-typography-title>
+      <a-typography-paragraph type="secondary" class="model-test-tip">{{ t('settings.model_test_tip') }}</a-typography-paragraph>
+    </header>
     <a-divider v-if="compact" />
-    <a-form :layout="compact ? 'horizontal' : 'vertical'"
-      :label-col="compact ? { span: 8 } : undefined" :wrapper-col="compact ? { span: 16 } : undefined">
-      <a-form-item v-if="selectBackend" :label="t('settings.model_test_backend')">
-        <a-select v-model:value="backend" :options="backendOptions" />
-      </a-form-item>
-      <a-form-item v-if="!compact || editableModel" :label="t('settings.model_id')">
-        <a-input v-if="editableModel" v-model:value="modelId" />
-        <a-typography-text v-else>{{ props.modelId }}</a-typography-text>
-      </a-form-item>
+    <a-form
+      :layout="compact ? 'horizontal' : 'vertical'"
+      :label-col="compact ? { span: 8 } : undefined"
+      :wrapper-col="compact ? { span: 16 } : undefined"
+      class="model-test-form"
+    >
+      <div v-if="!compact && selectBackend && editableModel" class="model-test-grid">
+        <a-form-item :label="t('settings.model_test_backend')">
+          <a-select v-model:value="backend" :options="backendOptions" />
+        </a-form-item>
+        <a-form-item :label="t('settings.model_id')">
+          <a-input v-model:value="modelId" :placeholder="t('settings.model_id_placeholder')" />
+        </a-form-item>
+      </div>
+      <template v-else>
+        <a-form-item v-if="selectBackend" :label="t('settings.model_test_backend')">
+          <a-select v-model:value="backend" :options="backendOptions" />
+        </a-form-item>
+        <a-form-item v-if="!compact || editableModel" :label="t('settings.model_id')">
+          <a-input v-if="editableModel" v-model:value="modelId" :placeholder="t('settings.model_id_placeholder')" />
+          <a-typography-text v-else>{{ props.modelId }}</a-typography-text>
+        </a-form-item>
+      </template>
       <a-form-item :label="t('settings.model_test_message')">
-        <a-textarea v-model:value="message" :auto-size="{ minRows: 2, maxRows: 5 }" />
+        <a-textarea v-model:value="message" :auto-size="{ minRows: 2, maxRows: 4 }" />
       </a-form-item>
-      <IconButton :text="t('settings.test_model_endpoint')" class="model-test-button" :loading="state.loading" :disabled="!active || state.loading" @click="submit"><template #icon><PlayOne /></template></IconButton>
+      <div class="model-test-actions">
+        <a-button class="model-test-button" :loading="state.loading" :disabled="!active || state.loading" @click="submit">
+          <template #icon><PlayOne :size="14" /></template>
+          {{ t('settings.send_test_request') }}
+        </a-button>
+      </div>
     </a-form>
     <div class="model-test-result" aria-live="polite" :aria-busy="state.loading">
       <p v-if="state.error" role="alert">{{ state.error }}</p>
@@ -70,13 +90,49 @@ const { state, submit } = useModelEndpointTest(() => ({
 </template>
 
 <style scoped>
-.model-endpoint-test {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--vv-border-subtle);
+.model-endpoint-test:not(.compact) {
+  margin-top: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--vv-border-subtle);
+  border-radius: var(--vv-radius-sm);
+  background: var(--vv-bg-subtle);
 }
 
-.compact .model-test-button,
+.model-endpoint-test.compact {
+  margin-top: 16px;
+}
+
+.model-test-header {
+  margin-bottom: 12px;
+}
+
+.model-test-title {
+  margin: 0 0 4px !important;
+  font-size: 14px !important;
+}
+
+.model-test-tip {
+  margin-bottom: 0 !important;
+  font-size: 12.5px;
+}
+
+.model-test-form :deep(.ant-form-item) {
+  margin-bottom: 12px;
+}
+
+.model-test-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.model-test-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.compact .model-test-actions,
 .compact .model-test-result {
   margin-left: 33.333333%;
 }
@@ -91,7 +147,7 @@ const { state, submit } = useModelEndpointTest(() => ({
   padding: 10px 12px;
   border-radius: var(--vv-radius-sm);
   border: 1px solid var(--vv-border-subtle);
-  background: var(--vv-bg-subtle);
+  background: var(--vv-bg-surface);
   color: var(--vv-text);
   white-space: pre-wrap;
   font-family: var(--vv-font-mono);
@@ -102,5 +158,11 @@ const { state, submit } = useModelEndpointTest(() => ({
 .model-test-result [role="alert"] {
   color: var(--vv-danger);
   white-space: pre-wrap;
+}
+
+@media (max-width: 640px) {
+  .model-test-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -62,6 +62,7 @@ const baseDetailModules = async () => ({
   '@/stores/modelCatalog': 'export const useModelCatalogStore=()=>({ensureLoaded:()=>{globalThis.__catalogLoaded=(globalThis.__catalogLoaded||0)+1}})',
   '@/icons': 'export const Left={render:()=>null},Send=Left,Pause=Left,PlayOne=Left,HandleSquare=Left,MenuUnfoldOne=Left,ExpandLeft=Left,More=Left,Down=Left,Robot=Left,Time=Left,ListOne=Left,Edit=Left,Info=Left,RadarThree=Left; export const Refresh=Left,Close=Left,Delete=Left,Undo=Left,Star=Left,OffScreenOne=Left,OpenExternal=Left;',
   '@/utils/taskAgentPresentation': await readFile(new URL('../src/utils/taskAgentPresentation.js', import.meta.url), 'utf8'),
+  '@/utils/taskAgentSeed': await readFile(new URL('../src/utils/taskAgentSeed.js', import.meta.url), 'utf8'),
   '@/utils/taskAgentTimeline': await readFile(new URL('../src/utils/taskAgentTimeline.js', import.meta.url), 'utf8'),
   '/task-message-test.js': 'export const message={error:m=>globalThis.__msgErrors?.push(m),success:m=>globalThis.__msgSuccess?.push(m),warning:m=>globalThis.__msgWarnings?.push(m)}',
 })
@@ -119,6 +120,7 @@ test('detail answers the displayed question, retries the same request and ignore
     assert.doesNotMatch(textOf(findAll(root,n=>String(n.props?.class).includes('overview-cycles'))[0]),/50/)
     assert.deepEqual(calls.filter(call=>call.action==='get').map(call=>call.payload.cached),[true,false])
     assert.equal(findAll(root,n=>n.type==='ASpin')[0].props.spinning,false)
+    assert.equal(findAll(root,n=>String(n.props?.class||'').includes('view-control')).length,0,'view-control switcher removed in favor of simplified-only mode')
     liveResolve({status:200,data:snapshot('task')});await flush();await flush()
     const form=findAll(root,n=>n.type==='Question')[0]
     assert.equal(form.props.question.requestDigest,'digest')

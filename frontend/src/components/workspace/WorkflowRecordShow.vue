@@ -26,7 +26,7 @@ const outputNodes = computed(() => getUIDesignFromWorkflow(deepCopy(props.workfl
     <template v-for="(node) in outputNodes" :key="`node-${node.id}`">
       <template v-if="node.type == 'Text'">
         <a-col :span="24">
-          <a-typography-title :level="5" class="text-output-title">
+          <a-typography-title v-if="node.data.template.output_title?.value" :level="5" class="text-output-title">
             <Dot fill="#28c5e5" />
             {{ node.data.template.output_title.value }}
           </a-typography-title>

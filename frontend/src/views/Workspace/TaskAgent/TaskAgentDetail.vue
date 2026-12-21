@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from 'uuid'
 import TextOutput from '@/components/TextOutput.vue'
 import { Left, Send, PlayOne, HandleSquare, ExpandLeft, More, Down, Robot, Refresh, Star, Edit, Info, RadarThree } from '@/icons'
 import { taskAgentAPI } from '@/api/taskAgent'
+import { consumeSeededTaskDetail } from '@/utils/taskAgentSeed'
 import { taskStatusClass } from '@/utils/taskAgentPresentation'
 import { commandStatus, formatInspectorCompact, isParkedMcpWait, mergeTaskTimeline, taskIsActive, taskNeedsPolling, taskFileLink } from '@/utils/taskAgentTimeline'
 import TaskAgentTimeline from './TaskAgentTimeline.vue'
@@ -199,7 +200,6 @@ const starting = computed(() => Boolean(detail.value?.start_pending))
 const active = computed(() => starting.value || taskIsActive(task.value?.status))
 const workflowWaiting = computed(() => task.value?.status === 'WAITING_FOR_WORKFLOW')
 const parkedMcpWaiting = computed(() => isParkedMcpWait(task.value, state.value, detail.value?.mcp_runs))
-const simplifiedMode = ref(true)
 const entries = computed(() => mergeTaskTimeline(detail.value?.messages, detail.value?.timeline, detail.value?.live).filter(entry => !(
   entry.kind === 'question' && entry.turn_id === state.value.pendingInteraction?.turnId && entry.text === state.value.pendingInteraction?.prompt
 )))
@@ -374,7 +374,10 @@ const schedulePolling = () => {
   stopPolling()
   if (archived.value || busy.value || settingsSaving.value) return
   if (taskNeedsPolling(task.value?.status, syncError.value || state.value.history_pending) || pendingRequest.value || pendingSettings.value || runtimeSettings.value.pending_change_id) {
-    const delay = detail.value?.live ? 500 : 1500
+    const startupPhase = starting.value
+      || task.value?.status === 'PENDING'
+      || (task.value?.status === 'PROCESSING' && !(detail.value?.timeline || []).length)
+    const delay = startupPhase ? 220 : detail.value?.live ? 450 : 1200
     timer = window.setTimeout(() => loadTask(true), delay)
   }
 }
@@ -501,13 +504,20 @@ const handleMoreMenuClick = ({ key }) => {
   else if (key === 'insights') openInsight()
 }
 
-watch(() => route.params.taskId, () => {
+watch(() => route.params.taskId, async taskId => {
   generation++; stopPolling()
   settingsGeneration++; settingsSaving.value = false; pendingSettings.value = null; settingsError.value = ''; settingsModelFailure.value = null
   detail.value = null; reply.value = ''; busy.value = false; pendingRequest.value = null
   loadError.value = false; notFound.value = false; following.value = true; resizing.value = false
   overviewDrawerOpen.value = false; renameOpen.value = false; renameError.value = ''; activeTurnId.value = ''
-  loadTask()
+  const seeded = consumeSeededTaskDetail(taskId)
+  if (seeded) {
+    loading.value = false
+    await apply(seeded)
+    loadTask(true)
+  } else {
+    loadTask()
+  }
 }, { immediate: true })
 onBeforeUnmount(() => {
   generation++; settingsGeneration++; stopPolling()
@@ -606,16 +616,11 @@ onBeforeUnmount(() => {
           <a-spin :spinning="loading">
             <div v-if="task" class="task-content">
               <div class="task-overview conversation-meta-bar">
-                <span class="cycle-summary vv-tabular">{{ t('workspace.taskAgentSpace.cycles') }} <b>{{ cycleCount }}</b></span>
-                <span class="overview-cycles" aria-hidden="true">{{ task.config_snapshot?.agent_profile?.max_cycles > 0 ? t('workspace.taskAgentSpace.cycles', { count: cycleCount, max: task.config_snapshot.agent_profile.max_cycles }) : t('workspace.taskAgentSpace.cycles_unlimited', { count: cycleCount }) }}</span>
+                <span class="overview-cycles vv-tabular">{{ task.config_snapshot?.agent_profile?.max_cycles > 0 ? t('workspace.taskAgentSpace.cycles', { count: cycleCount, max: task.config_snapshot.agent_profile.max_cycles }) : t('workspace.taskAgentSpace.cycles_unlimited', { count: cycleCount }) }}</span>
                 <span class="vv-tabular">{{ t('workspace.taskAgentSpace.task_insight_total_tokens') }} <b>{{ measuredTotalTokens !== null ? formatInspectorCompact(measuredTotalTokens) : '—' }}</b></span>
                 <button type="button" class="overview-detail-link" aria-haspopup="dialog" @click="overviewDrawerOpen = true">
                   {{ t('workspace.taskAgentSpace.task_details_short') }} <span aria-hidden="true">›</span>
                 </button>
-                <div class="view-control" role="group" :aria-label="t('workspace.taskAgentSpace.simplified_mode')">
-                  <button type="button" :aria-pressed="simplifiedMode" @click="simplifiedMode = true">{{ t('workspace.taskAgentSpace.view_simplified') }}</button>
-                  <button type="button" :aria-pressed="!simplifiedMode" @click="simplifiedMode = false">{{ t('workspace.taskAgentSpace.view_full') }}</button>
-                </div>
               </div>
               <div v-if="task.config_snapshot?.knowledge_bases?.length" class="task-knowledge-mounts">
                 <strong>{{ t('knowledgeBase.mounted') }}</strong>
@@ -623,7 +628,7 @@ onBeforeUnmount(() => {
                   <router-link v-for="base in task.config_snapshot.knowledge_bases" :key="base.kb_id" :to="{ name: 'KnowledgeBaseDetail', params: { kbId: base.kb_id } }">{{ base.name }}</router-link>
                 </a-space>
               </div>
-              <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" :task-status="task.status" :cycle-count="cycleCount" :simplified="simplifiedMode" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
+              <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" :task-status="task.status" :cycle-count="cycleCount" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
               <TaskAgentWorkflowRuns :runs="detail.workflow_runs" :busy="busy" :disabled="archived || syncError || Boolean(pendingRequest)" @feedback="submit('workflow_feedback', { task_id: task.tid, action_id: id(), ...$event })" />
               <TextOutput v-if="active && detail.live?.text && !entries.some(entry => entry.kind === 'assistant' && entry.turn_id === detail.live.turn_id && entry.isStreaming)" :text="detail.live.text" :show-copy="false" />
               <div v-if="showThinking && !entries.some(entry => entry.kind === 'reasoning' && entry.isStreaming)" class="task-thinking-indicator" role="status" aria-live="polite">
@@ -773,13 +778,9 @@ onBeforeUnmount(() => {
 .task-content { display: flex; flex-direction: column; gap: 18px; max-width: 900px; margin: 0 auto; }
 .task-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--vv-border); font-size: 12px; color: var(--vv-text-tertiary); font-variant-numeric: tabular-nums; }
 .task-overview b { color: var(--vv-text-secondary); font-weight: 600; }
-.overview-cycles { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.overview-cycles { color: var(--vv-text-secondary); font-weight: 500; }
 .overview-detail-link { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: var(--vv-radius-xs); background: transparent; color: var(--vv-text-secondary); cursor: pointer; font: inherit; transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out); }
 .overview-detail-link:hover { color: var(--vv-accent); background: var(--vv-bg-hover); }
-.view-control { display: flex; gap: 2px; margin-left: auto; padding: 2px; border: 1px solid var(--vv-border-subtle); border-radius: var(--vv-radius-xs); background: var(--vv-bg-subtle); }
-.view-control button { padding: 3px 9px; border: 0; border-radius: 5px; background: transparent; color: var(--vv-text-tertiary); cursor: pointer; font-size: 12px; transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out); }
-.view-control button:hover:not([aria-pressed='true']) { color: var(--vv-text); }
-.view-control button[aria-pressed='true'] { color: var(--vv-text); font-weight: 500; background: var(--vv-bg-surface); box-shadow: var(--vv-shadow-xs); }
 
 .sync-notice { flex-shrink: 0; display: flex; gap: 8px; padding: 7px 24px; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--vv-text-secondary); background: var(--vv-warning-soft); border-bottom: 1px solid var(--vv-border); }
 .task-thinking-indicator { align-self: flex-start; padding: 4px 2px 0; font-size: 13.5px; font-weight: 600; letter-spacing: 0; }

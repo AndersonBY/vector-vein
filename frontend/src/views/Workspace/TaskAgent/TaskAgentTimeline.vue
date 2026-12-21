@@ -12,7 +12,6 @@ import {
   summarizeActivityGroup,
   taskActivityRows,
   taskConversationRows,
-  taskFullTimelineRows,
   toolDisplaySummary,
   toolStatusKey,
 } from '@/utils/taskAgentTimeline'
@@ -27,7 +26,6 @@ const props = defineProps({
   nested: Boolean,
   taskStatus: { type: String, default: '' },
   cycleCount: { type: Number, default: 0 },
-  simplified: { type: Boolean, default: true },
 })
 const emit = defineEmits(['result', 'preview', 'subtask', 'layout-interaction'])
 const { t, te, locale } = useI18n()
@@ -43,13 +41,11 @@ const tr = (key, zh, en, params = {}) => {
 const expanded = ref(new Set())
 const copied = ref(null)
 const historyExpanded = ref(new Map())
-const collapsedCycles = ref(new Set())
 const overflowBelow = reactive({})
 
 const rows = computed(() => props.nested
   ? taskActivityRows(props.entries)
   : taskConversationRows(props.entries, { taskStatus: props.taskStatus }))
-const fullRows = computed(() => taskFullTimelineRows(props.entries))
 
 const followsWithActivity = (entry, index) => {
   const next = rows.value[index + 1]
@@ -57,28 +53,11 @@ const followsWithActivity = (entry, index) => {
     && entry.cycle === next.entries[0]?.cycle
 }
 
-// Historical segments remain collapsed in both timeline modes. The attention
+// Historical segments remain collapsed in the timeline. The attention
 // marker still surfaces failures without putting old reasoning back in view.
 const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? false
 const toggleHistory = entry => {
   historyExpanded.value.set(entry.id, !historyIsExpanded(entry))
-  emit('layout-interaction')
-}
-
-const cycleStatus = row => {
-  const taskStatuses = new Set(['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'WAITING_FOR_USER', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_WORKFLOW', 'PAUSED', 'INTERRUPTED', 'CANCELLED'])
-  const explicit = row.entries.findLast(item => taskStatuses.has(String(item.status || '').toUpperCase()))
-  if (explicit) return String(explicit.status).toUpperCase()
-  return row.entries.some(item => running(item)) ? 'PROCESSING' : String(props.taskStatus || '').toUpperCase()
-}
-const cycleTitle = row => row.cycle == null
-  ? t('workspace.taskAgentSpace.intermediate_steps')
-  : t('workspace.taskAgentSpace.task_insight_cycle_number', { cycle: row.cycle })
-const isCycleCollapsed = row => collapsedCycles.value.has(row.id)
-const toggleCycle = row => {
-  const next = new Set(collapsedCycles.value)
-  if (next.has(row.id)) next.delete(row.id); else next.add(row.id)
-  collapsedCycles.value = next
   emit('layout-interaction')
 }
 
@@ -199,102 +178,36 @@ const copy = async entry => {
 
 <template>
   <div class="task-timeline">
-    <div v-if="!simplified && !nested" class="full-cycle-timeline">
-      <template v-for="row in fullRows" :key="row.id">
-        <article
-          v-if="row.kind !== 'cycle'"
-          class="timeline-entry"
-          :class="row.kind"
-          :data-entry-id="row.id"
-          :data-turn-id="row.kind === 'user' ? (row.turn_id || row.id) : undefined"
-        >
-          <template v-if="row.kind === 'user'">
-            <div class="message-content"><div class="user-text">{{ row.text }}</div></div>
-            <div v-if="row.attachments?.length" class="attachments">
-              <a-button v-for="file in row.attachments" :key="file.path" size="small" class="attachment-chip" :title="file.name" @click="emit('preview', file.path)">
-                <span class="attachment-chip-name">{{ file.name }}</span>
-              </a-button>
-            </div>
-          </template>
-          <div v-else-if="row.kind === 'question'" class="historical-question">{{ row.text }}</div>
-        </article>
-        <section v-else class="full-cycle-block" :data-cycle-id="row.id">
-          <header class="full-cycle-header">
-            <button type="button" class="full-cycle-toggle" :aria-expanded="!isCycleCollapsed(row)" @click="toggleCycle(row)">
-              <Down class="chevron-icon" :class="{ collapsed: isCycleCollapsed(row) }" />
-              <strong>{{ cycleTitle(row) }}</strong>
-              <span v-if="cycleStatus(row)" class="full-cycle-status">{{ t('workspace.taskAgentSpace.status_' + cycleStatus(row)) }}</span>
-            </button>
-            <time v-if="row.entries[0]?.created_at" class="vv-tabular">{{ formatTaskTime(row.entries[0].created_at, locale) }}</time>
-          </header>
-          <div v-if="!isCycleCollapsed(row)" class="full-cycle-content">
-            <template v-for="item in row.entries" :key="item.id">
-              <div v-if="item.kind === 'reasoning'" class="full-reasoning-block">
-                <TaskAgentReasoning :entry="item" @layout-interaction="emit('layout-interaction', $event)" />
-              </div>
-              <div v-else-if="item.kind === 'assistant' || item.kind === 'final'" class="full-assistant-block">
-                <TextOutput :text="item.text" :show-copy="false" />
-                <time v-if="item.created_at" class="vv-tabular">{{ formatTaskTime(item.created_at, locale) }}</time>
-              </div>
-              <button v-else-if="item.kind === 'tool'" type="button" class="tool-row full-tool-row" :class="toolRowStateClass(item)" @click="emit('result', item)">
-                <component :is="toolSemanticIcon(item)" class="tool-lead-icon" :spin="running(item)" />
-                <strong>{{ title(item) }}</strong>
-                <span class="tool-summary" :title="toolDisplaySummary(item)">{{ toolDisplaySummary(item) }}</span>
-                <span v-if="askUserChip(item)" class="inline-chip" :class="`tone-${askUserChip(item).tone}`">{{ askUserChip(item).label }}</span>
-                <span v-else-if="approvalChip(item)" class="inline-chip" :class="`tone-${approvalChip(item).tone}`">{{ approvalChip(item).label }}</span>
-                <span v-if="failed(item)" class="inline-chip tone-danger">{{ t('workspace.taskAgentSpace.' + toolStatusKey(item)) }}</span>
-                <span v-if="Number.isFinite(item.duration_ms)" class="tool-duration vv-tabular">{{ formatInspectorDuration(item.duration_ms) }}</span>
-                <Right class="open-detail" :size="13" />
-              </button>
-              <button v-else-if="item.kind === 'sub_agent'" type="button" class="subtask-row" @click="emit('subtask', item)">
-                <Robot />
-                <span>{{ t('workspace.taskAgentSpace.sub_agent') }}</span>
-                <LoadingFour v-if="item.status === 'running'" spin />
-                <span class="subtask-status">{{ t('workspace.taskAgentSpace.child_' + item.status) }}</span>
-                <Right class="open-detail" :size="13" />
-              </button>
-              <TaskAgentModelError v-else-if="taskModelFailure(item)" :failure="taskModelFailure(item)" :model-config="modelConfig" />
-              <a-alert v-else-if="item.kind === 'error'" type="error" show-icon :message="t('workspace.taskAgentSpace.status_FAILED')" :description="item.text" />
-              <p v-else-if="item.kind === 'memory_compact_completed'" class="tool-note">{{ t('workspace.taskAgentSpace.context_compacted') }}</p>
-              <p v-else-if="item.kind === 'run_cancelled'" class="tool-note">{{ t('workspace.taskAgentSpace.status_INTERRUPTED') }}</p>
-            </template>
-          </div>
-        </section>
+    <article
+      v-for="(entry, index) in rows"
+      :key="entry.id"
+      class="timeline-entry"
+      :class="[entry.kind, { 'before-activity': followsWithActivity(entry, index) }]"
+      :data-entry-id="entry.id"
+      :data-turn-id="entry.kind === 'user' ? (entry.turn_id || entry.id) : undefined"
+    >
+      <template v-if="entry.kind === 'history'">
+        <button type="button" class="history-disclosure" :aria-expanded="historyIsExpanded(entry)" @click="toggleHistory(entry)">
+          <Down class="chevron-icon" :class="{ collapsed: !historyIsExpanded(entry) }" />
+          <span>{{ t('workspace.taskAgentSpace.intermediate_steps') }}</span>
+          <Caution v-if="entry.attention" class="attention" />
+          <small class="vv-tabular">
+            <span v-if="entry.duration">{{ t('workspace.taskAgentSpace.activity_duration', { seconds: entry.duration }) }}</span>
+            <span v-if="entry.cycles">{{ t('workspace.taskAgentSpace.activity_cycles', { count: entry.cycles }) }}</span>
+          </small>
+        </button>
+        <TaskAgentTimeline
+          v-if="historyIsExpanded(entry)"
+          class="history-content"
+          :entries="entry.entries"
+          :model-config="modelConfig"
+          nested
+          @result="emit('result', $event)"
+          @preview="emit('preview', $event)"
+          @subtask="emit('subtask', $event)"
+          @layout-interaction="emit('layout-interaction')"
+        />
       </template>
-    </div>
-
-    <template v-if="simplified || nested">
-      <article
-        v-for="(entry, index) in rows"
-        :key="entry.id"
-        class="timeline-entry"
-        :class="[entry.kind, { 'before-activity': followsWithActivity(entry, index) }]"
-        :data-entry-id="entry.id"
-        :data-turn-id="entry.kind === 'user' ? (entry.turn_id || entry.id) : undefined"
-      >
-        <template v-if="entry.kind === 'history'">
-          <button type="button" class="history-disclosure" :aria-expanded="historyIsExpanded(entry)" @click="toggleHistory(entry)">
-            <Down class="chevron-icon" :class="{ collapsed: !historyIsExpanded(entry) }" />
-            <span>{{ t('workspace.taskAgentSpace.intermediate_steps') }}</span>
-            <Caution v-if="entry.attention" class="attention" />
-            <small class="vv-tabular">
-              <span v-if="entry.duration">{{ t('workspace.taskAgentSpace.activity_duration', { seconds: entry.duration }) }}</span>
-              <span v-if="entry.cycles">{{ t('workspace.taskAgentSpace.activity_cycles', { count: entry.cycles }) }}</span>
-            </small>
-          </button>
-          <TaskAgentTimeline
-            v-if="historyIsExpanded(entry)"
-            class="history-content"
-            :entries="entry.entries"
-            :model-config="modelConfig"
-            :simplified="simplified"
-            nested
-            @result="emit('result', $event)"
-            @preview="emit('preview', $event)"
-            @subtask="emit('subtask', $event)"
-            @layout-interaction="emit('layout-interaction')"
-          />
-        </template>
 
         <template v-else-if="entry.kind === 'reasoning'">
           <TaskAgentReasoning :entry="entry" @layout-interaction="emit('layout-interaction', $event)" />
@@ -398,27 +311,14 @@ const copy = async entry => {
         <a-alert v-else-if="entry.kind === 'error'" type="error" show-icon :message="t('workspace.taskAgentSpace.status_FAILED')" :description="entry.text" />
         <p v-else-if="entry.kind === 'memory_compact_completed'" class="tool-note">{{ t('workspace.taskAgentSpace.context_compacted') }}</p>
         <p v-else-if="entry.kind === 'run_cancelled'" class="tool-note">{{ t('workspace.taskAgentSpace.status_INTERRUPTED') }}</p>
-      </article>
-    </template>
+    </article>
   </div>
 </template>
 
 <style scoped>
 .task-timeline { display: flex; flex-direction: column; min-width: 0; padding: 0 24px; }
-.full-cycle-timeline { display: flex; flex-direction: column; gap: 14px; }
-.full-cycle-block { min-width: 0; border: 1px solid var(--vv-border); border-radius: var(--vv-radius-sm); background: var(--vv-bg-surface); overflow: hidden; box-shadow: var(--vv-shadow-xs); }
-.full-cycle-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 0 12px; border-bottom: 1px solid var(--vv-border); background: var(--vv-bg-subtle); color: var(--vv-text-secondary); font-size: 12px; }
-.full-cycle-header time { flex-shrink: 0; font-size: 11px; color: var(--vv-text-tertiary); }
-.full-cycle-toggle, .full-reasoning-toggle { display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.full-cycle-toggle { color: var(--vv-text); font-size: 13px; }
-.full-cycle-toggle > svg, .full-reasoning-toggle > svg, .chevron-icon { width: 14px; height: 14px; flex-shrink: 0; transition: transform 180ms var(--ease-out); }
-.full-cycle-toggle .collapsed, .full-reasoning-toggle .collapsed, .chevron-icon.collapsed { transform: rotate(-90deg); }
-.full-cycle-status { padding: 2px 8px; border-radius: var(--vv-radius-pill); background: var(--vv-bg-hover); color: var(--vv-text-secondary); font-size: 10.5px; font-weight: 500; }
-.full-cycle-content { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 14px; }
-.full-reasoning-block { padding: 2px 0 8px; border-bottom: 1px solid var(--vv-border-subtle); }
-.full-assistant-block { min-width: 0; padding: 4px 0 8px; font-size: 14px; line-height: 1.75; }
-.full-assistant-block > time { display: block; margin-top: 5px; color: var(--vv-text-tertiary); font-size: 11px; }
-.full-tool-row { padding: 8px 10px; border: 1px solid var(--vv-border); border-radius: var(--vv-radius-xs); background: var(--vv-bg-subtle); }
+.chevron-icon { width: 14px; height: 14px; flex-shrink: 0; transition: transform 180ms var(--ease-out); }
+.chevron-icon.collapsed { transform: rotate(-90deg); }
 
 .history-disclosure { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px; padding: 4px 0; border: 0; border-bottom: 1px solid var(--vv-border-subtle); background: transparent; color: var(--vv-text-secondary); text-align: left; cursor: pointer; font-size: 13px; transition: color 150ms var(--ease-out); }
 .history-disclosure:hover { color: var(--vv-text); }
@@ -451,7 +351,7 @@ const copy = async entry => {
 .activity-lead-icon, .tool-lead-icon, .subtask-row > svg { flex-shrink: 0; width: 15px; height: 15px; }
 .activity-lead-icon.is-running-icon { color: var(--vv-accent); }
 .activity-lead-icon.is-error-icon { color: var(--vv-danger); }
-.activity-label-wrap { display: inline-flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; }
+.activity-label-wrap { display: inline-flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
 .activity-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: inherit; }
 .activity-label.is-sweeping {
   background: linear-gradient(
@@ -467,7 +367,7 @@ const copy = async entry => {
   color: transparent;
   animation: vv-activity-sweep 1.6s linear infinite;
 }
-.activity-subcount { flex-shrink: 0; font-size: 11px; color: var(--vv-text-tertiary); font-weight: 400; }
+.activity-subcount { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vv-text-tertiary); font-weight: 400; }
 
 .activity-stat-chips { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .activity-stat-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: var(--vv-radius-pill); background: var(--vv-bg-subtle); border: 1px solid var(--vv-border-subtle); color: var(--vv-text-secondary); font-size: 11px; font-weight: 500; line-height: 1.5; }

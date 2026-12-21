@@ -825,7 +825,7 @@ function clearWorkflow() {
           v-show="node.type !== 'Document' || !Array.isArray(node.data?.artifacts) || !node.data.artifacts.some(artifact => artifact?.path === node.data.template?.output?.value)"
           class="draggable-item" v-for="(node, index) in outputNodes" :key="`node-${node.id}-${index}`">
           <div v-if="node.type == 'Text'">
-            <a-typography-title :level="5" class="text-output-title">
+            <a-typography-title v-if="node.data.template.output_title?.value" :level="5" class="text-output-title">
               <Dot fill="#28c5e5" />
               {{ node.data.template.output_title.value }}
             </a-typography-title>

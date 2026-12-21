@@ -230,6 +230,15 @@ const navGroups = [
   },
 ]
 
+const activeNavItem = computed(() => {
+  const currentKey = selectedKeys.value[0]
+  for (const group of navGroups) {
+    const match = group.items.find(item => item.key === currentKey)
+    if (match) return match
+  }
+  return navGroups[0].items[0]
+})
+
 const websiteDomainOptions = [
   { label: 'vectorvein.ai', value: 'vectorvein.ai' },
   { label: 'vectorvein.com', value: 'vectorvein.com' },
@@ -275,20 +284,24 @@ const websiteDomainOptions = [
 
       <div class="settings-main">
         <div class="settings-toolbar" :class="{ 'has-unsaved': unsavedChanges }">
-          <div class="toolbar-status">
-            <template v-if="unsavedChanges">
+          <div class="toolbar-heading">
+            <component :is="activeNavItem.icon" :size="16" class="toolbar-heading-icon" />
+            <span class="toolbar-heading-title">{{ t(activeNavItem.labelKey) }}</span>
+          </div>
+          <div class="toolbar-actions">
+            <div v-if="unsavedChanges" class="toolbar-status">
               <span class="unsaved-dot" aria-hidden="true" />
               <a-typography-text type="secondary" role="status" class="unsaved-text">
                 {{ t('settings.unsaved_notice') }}
               </a-typography-text>
-            </template>
+            </div>
+            <a-button type="primary" :loading="saving" :disabled="loading || !unsavedChanges" @click="saveSetting()">
+              {{ t('settings.save') }}
+            </a-button>
           </div>
-          <a-button type="primary" :loading="saving" :disabled="loading || !unsavedChanges" @click="saveSetting()">
-            {{ t('settings.save') }}
-          </a-button>
         </div>
 
-        <div class="settings-content">
+        <div class="settings-content custom-scrollbar">
           <a-card v-show="selectedKeys == 'desktop'" :bordered="false" class="settings-section" :title="t('settings.desktop_window.title')" :loading="loading">
             <DesktopWindowSettings v-if="!loading && selectedKeys[0] === 'desktop'" />
           </a-card>
@@ -363,6 +376,7 @@ const websiteDomainOptions = [
           </a-card>
 
           <a-card v-show="selectedKeys == 'asr'" :bordered="false" class="settings-section" :title="t('settings.asr')" :loading="loading">
+            <template v-if="settingForm.data.asr">
             <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
               <a-form-item :label="t('settings.provider_for_asr')">
                 <a-select v-model:value="settingForm.data.asr.provider" :options="[{ label: 'OpenAI', value: 'openai' }]" />
@@ -393,6 +407,7 @@ const websiteDomainOptions = [
                 </a-flex>
               </a-tab-pane>
             </a-tabs>
+            </template>
           </a-card>
 
           <a-card v-show="selectedKeys == 'tts'" :bordered="false" class="settings-section" :title="t('settings.tts')" :loading="loading">
@@ -557,25 +572,28 @@ const websiteDomainOptions = [
 .main-container {
   background-color: var(--vv-bg-canvas);
   color: var(--vv-text);
-  min-height: calc(100vh - var(--vv-header-height, 56px));
+  height: calc(100vh - var(--vv-header-height, 56px));
+  overflow: hidden;
 }
 
 .settings-shell {
   display: flex;
-  align-items: flex-start;
-  gap: 32px;
-  max-width: 1160px;
+  align-items: stretch;
+  gap: 24px;
+  max-width: 1320px;
+  height: 100%;
   margin: 0 auto;
-  padding: 20px 28px 64px;
+  padding: 18px 24px;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .settings-rail {
-  position: sticky;
-  top: calc(var(--vv-header-height, 56px) + 20px);
   width: 220px;
   flex: 0 0 220px;
-  max-height: calc(100vh - var(--vv-header-height, 56px) - 40px);
+  height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   padding: 8px;
@@ -684,26 +702,25 @@ const websiteDomainOptions = [
 .settings-main {
   flex: 1;
   min-width: 0;
-  max-width: 860px;
+  min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .settings-toolbar {
-  position: sticky;
-  top: var(--vv-header-height, 56px);
-  z-index: 10;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 14px;
-  margin: -10px -14px 12px;
-  border-radius: var(--vv-radius-sm);
-  background: var(--vv-bg-glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid transparent;
+  padding: 10px 18px;
+  margin: 0 0 14px;
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
+  border: 1px solid var(--vv-border);
+  box-shadow: var(--vv-shadow-xs);
   transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
 }
 
@@ -712,46 +729,87 @@ const websiteDomainOptions = [
   box-shadow: var(--vv-shadow-sm);
 }
 
-.toolbar-status {
+.toolbar-heading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+  min-width: 0;
+}
+
+.toolbar-heading-icon {
+  flex-shrink: 0;
+  color: var(--vv-accent);
+}
+
+.toolbar-heading-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--vv-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.toolbar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border-radius: var(--vv-radius-pill);
+  background: var(--vv-warning-soft);
   min-width: 0;
 }
 
 .unsaved-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--vv-warning);
   flex-shrink: 0;
 }
 
 .unsaved-text {
-  font-size: 13px;
+  font-size: 12.5px;
+  color: var(--vv-warning);
 }
 
 .settings-content {
+  flex: 1;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  padding-bottom: 24px;
 }
 
 .settings-section {
-  background: transparent;
-  box-shadow: none;
+  background: var(--vv-bg-surface);
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  box-shadow: var(--vv-shadow-xs);
 }
 
 .settings-section :deep(.ant-card-head) {
-  padding: 0 0 14px;
+  padding: 16px 22px 14px;
   min-height: auto;
-  border-bottom: 1px solid var(--vv-border);
+  border-bottom: 1px solid var(--vv-border-subtle);
   background: transparent;
 }
 
 .settings-section :deep(.ant-card-head-title) {
   padding: 0;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   color: var(--vv-text);
 }
 
@@ -760,7 +818,7 @@ const websiteDomainOptions = [
 }
 
 .settings-section :deep(.ant-card-body) {
-  padding: 22px 0 8px;
+  padding: 20px 22px 22px;
 }
 
 .directory-picker {
@@ -788,8 +846,8 @@ const websiteDomainOptions = [
 
 @media (max-width: 860px) {
   .settings-shell {
-    gap: 16px;
-    padding: 16px 14px 48px;
+    gap: 14px;
+    padding: 12px 12px;
   }
 
   .settings-rail {

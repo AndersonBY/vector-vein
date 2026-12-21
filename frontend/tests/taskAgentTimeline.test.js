@@ -119,8 +119,8 @@ test('live reasoning switches cycle without mutating the previous cycle', async 
   assert.equal(merged.find(item => item.id === 'live:reasoning:turn:2').cycle, 2)
 })
 
-test('reasoning item completion does not make the current turn historical', async () => {
-  const { mergeTaskTimeline } = await import('../src/utils/taskAgentTimeline.js')
+test('reasoning item completion stops streaming so Thinking does not stay stuck', async () => {
+  const { mergeTaskTimeline, taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
   const merged = mergeTaskTimeline([], [], {
     turn_id: 'turn',
     reasoning: 'still planning',
@@ -128,7 +128,28 @@ test('reasoning item completion does not make the current turn historical', asyn
     text: '',
     updated_at: 1762304400,
   })
-  assert.equal(merged.find(item => item.kind === 'reasoning')?.isStreaming, true)
+  assert.equal(merged.find(item => item.kind === 'reasoning')?.isStreaming, false)
+
+  // Durable final reasoning + running tools + completed live reasoning must not
+  // append a duplicate live reasoning row or leave "Thinking..." visible.
+  const withTools = mergeTaskTimeline([], [
+    { id: 'u1', kind: 'user', turn_id: 'turn', text: '介绍这个专利', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'r5', kind: 'reasoning', turn_id: 'turn', cycle: 5, text: 'dump paragraphs, tables, headings', final: true, created_at: '2026-11-05T01:00:01Z' },
+    { id: 'a5', kind: 'assistant', turn_id: 'turn', cycle: 5, text: '我会先查看工作区。', final: false, created_at: '2026-11-05T01:00:02Z' },
+    { id: 't5', kind: 'tool', turn_id: 'turn', cycle: 5, tool_name: 'bash', status: 'running', created_at: '2026-11-05T01:00:03Z' },
+  ], {
+    turn_id: 'turn',
+    cycle_index: 5,
+    reasoning: 'dump paragraphs, tables, headings',
+    reasoning_complete: true,
+    reasoning_active: false,
+    text: '',
+    updated_at: 1762304404,
+  })
+  assert.equal(withTools.filter(item => item.kind === 'reasoning').length, 1)
+  assert.equal(withTools.some(item => item.kind === 'reasoning' && item.isStreaming), false)
+  const rows = taskConversationRows(withTools, { taskStatus: 'PROCESSING' })
+  assert.equal(rows.some(row => row.kind === 'reasoning'), false)
 })
 
 

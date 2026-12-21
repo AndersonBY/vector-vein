@@ -41,7 +41,7 @@ async function loadMarkdownThemeCSS(theme) {
 
 function injectCSS(cssContent, theme) {
   const style = document.createElement('style')
-  style.textContent = cssContent
+  style.textContent = `${cssContent}\n.markdown-body {\n  background-color: transparent;\n  color: var(--vv-text-primary, inherit);\n}\n`
   style.setAttribute('data-theme-markdown-style', theme)
   document.head.appendChild(style)
 }

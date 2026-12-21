@@ -65,38 +65,53 @@ export function mergeTaskTimeline(messages = [], timeline = [], live = null) {
     // them here makes an older thought reappear as the current stream.
     const activeReasoning = current.findLast(item => item.kind === 'reasoning' && !item.final && sameCycle(item))
     const activeAssistant = current.findLast(item => item.kind === 'assistant' && !item.final && sameCycle(item))
-    // vv-agent completes the reasoning item before it starts tool dispatch or
-    // the assistant message. That item-level completion does not close the
-    // turn, so it must not turn the current thought into a historical row.
-    // Keep the current reasoning live until the turn has produced a tool call,
-    // assistant text, or a durable final marker.
+    const durableCycleReasoning = current.findLast(item => (
+      item.kind === 'reasoning'
+      && item.final
+      && sameCycle(item)
+      && (activeCycle !== null || item.text === live.reasoning || (typeof live.reasoning === 'string' && live.reasoning.startsWith(item.text || '')))
+    ))
     const activeReasoningAt = activeReasoning ? Date.parse(activeReasoning.created_at) : NaN
     const latestToolAt = current.reduce((latest, item) => {
-      if (item.kind !== 'tool' || !sameCycle(item)) return latest
+      if ((item.kind !== 'tool' && item.kind !== 'sub_agent') || !sameCycle(item)) return latest
       const timestamp = Date.parse(item.created_at)
       return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest
     }, Number.NEGATIVE_INFINITY)
     // A turn can contain several cycles. A tool from an earlier cycle must not
     // suppress the next cycle's live reasoning, and a new live snapshot must
     // not append into that earlier reasoning row.
-    const reasoningFollowsTool = activeReasoning
-      && Number.isFinite(activeReasoningAt)
-      && latestToolAt >= activeReasoningAt
     const liveUpdatedAt = Number(live.updated_at)
     const liveAt = Number.isFinite(liveUpdatedAt)
       ? (liveUpdatedAt > 1e12 ? liveUpdatedAt : liveUpdatedAt * 1000)
       : NaN
-    const newReasoningAfterTool = reasoningFollowsTool
+    const reasoningFollowsTool = activeReasoning
+      && Number.isFinite(activeReasoningAt)
+      && latestToolAt >= activeReasoningAt
+    const newReasoningAfterTool = liveCycle === null
+      && Number.isFinite(latestToolAt)
       && Number.isFinite(liveAt)
       && liveAt > latestToolAt
-    const currentReasoning = newReasoningAfterTool ? null : activeReasoning
-    const hasCurrentTurnTool = Boolean(reasoningFollowsTool && !newReasoningAfterTool)
-    const hasCurrentTurnFinal = current.some(item => item.kind === 'assistant' && item.final && sameCycle(item))
-    // Item completion can arrive before its tool/assistant event is persisted.
-    // Keep the current cycle visible as live until that durable boundary exists.
-    const reasoningIsCurrent = !live.reasoning_complete
-      || (!live.text && !hasCurrentTurnTool && !hasCurrentTurnFinal)
-    appendPreview('reasoning', live.reasoning, currentReasoning, reasoningIsCurrent)
+      && live.reasoning_complete !== true
+      && live.reasoning_active !== false
+    const currentReasoning = (reasoningFollowsTool && newReasoningAfterTool) ? null : activeReasoning
+    const hasSameCycleTool = Number.isFinite(latestToolAt) && !newReasoningAfterTool
+    const hasSameCycleAssistant = Boolean(live.text) || current.some(item => (
+      item.kind === 'assistant'
+      && sameCycle(item)
+      && typeof item.text === 'string'
+      && Boolean(item.text.trim())
+      && (liveCycle !== null || !newReasoningAfterTool)
+    ))
+    // Reasoning is only rendered as live while reasoning tokens are actively
+    // streaming. Once reasoning completes, a tool starts, or assistant text
+    // begins, stop streaming immediately so "Thinking..." does not linger.
+    const reasoningIsCurrent = live.reasoning_complete !== true
+      && live.reasoning_active !== false
+      && !hasSameCycleTool
+      && !hasSameCycleAssistant
+    if (reasoningIsCurrent || currentReasoning || !durableCycleReasoning) {
+      appendPreview('reasoning', live.reasoning, currentReasoning, reasoningIsCurrent)
+    }
     appendPreview('assistant', live.text, activeAssistant, live.reasoning_active === false)
     const liveEntries = result.filter(item => item.id.startsWith(`live:`) && item.turn_id === live.turn_id)
     for (const item of liveEntries) {
