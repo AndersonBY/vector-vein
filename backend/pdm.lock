@@ -5,7 +5,7 @@
 groups = ["default", "dev", "mac"]
 strategy = []
 lock_version = "4.5.1"
-content_hash = "sha256:6a66ae17d11a8a795d8373fa6d6fe790e9df05ff0ef1fce56de133b2593c7ec5"
+content_hash = "sha256:67b2971872790f484562e49d8084489c37838643e0696872372b1c44d023a699"
 
 [[metadata.targets]]
 requires_python = ">=3.14,<3.15"
@@ -5109,25 +5109,13 @@ files = [
 [[package]]
 name = "vv-llm"
 version = "0.10.13"
-extras = ["bedrock"]
-summary = ""
+extras = ["bedrock", "vertex"]
+requires_python = ">=3.11"
+summary = "Universal LLM interfaces for multi-provider chat and utilities"
 dependencies = [
-    "boto3",
-    "botocore",
-    "vv-llm==0.10.13",
-]
-files = [
-    {file = "vv_llm-0.10.13-py3-none-any.whl", hash = "sha256:e9e37dc016d48780fd1be913585091da8bc6308abb6dd9fe41f8a23b6b774ce2"},
-    {file = "vv_llm-0.10.13.tar.gz", hash = "sha256:c5d6eed0d69a9f9af45a0a716116f829bea070d73c4bd799e04fdb31fdddaea4"},
-]
-
-[[package]]
-name = "vv-llm"
-version = "0.10.13"
-extras = ["vertex"]
-summary = ""
-dependencies = [
-    "google-auth",
+    "boto3>=1.28.57",
+    "botocore>=1.31.57",
+    "google-auth>=2.35.0",
     "vv-llm==0.10.13",
 ]
 files = [
