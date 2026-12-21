@@ -53,7 +53,7 @@ description = ""
 license = {text = "CC BY-NC-SA"}
 name = "vector-vein"
 requires-python = ">=3.14,<3.15"
-version = "1.0.4"
+version = "1.0.5"
 
 [project.optional-dependencies]
 audio = [
