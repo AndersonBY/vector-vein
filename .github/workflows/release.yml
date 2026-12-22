@@ -101,7 +101,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10
+          version: 11.0.8
           run_install: false
 
       - name: Set up Node.js

@@ -1,11 +1,17 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - Frontend quality
     types:
-      - opened
-      - synchronize
-      - reopened
+      - completed
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Optional Dependabot pull request number to merge
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -13,55 +19,211 @@ permissions:
   checks: read
 
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: dependabot-auto-merge
+  cancel-in-progress: false
 
 jobs:
   merge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.actor.login == 'dependabot[bot]'
+      )
     runs-on: ubuntu-latest
 
     steps:
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Skip major updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-major'
-        run: echo 'Major dependency updates remain manual for compatibility review.'
-
-      - name: Wait for frontend quality check
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+      - name: Merge verified Dependabot pull request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          for attempt in {1..60}; do
-            check_state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.app.slug == "github-actions" and (.name == "Frontend" or .name == "frontend"))] | sort_by(.started_at) | last | if . == null then "missing" else (.status + ":" + (.conclusion // "")) end')"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+          from pathlib import Path
+          from urllib.parse import quote
 
-            case "${check_state}" in
-              completed:success)
-                exit 0
-                ;;
-              completed:*)
-                echo "Frontend quality check failed: ${check_state}" >&2
-                exit 1
-                ;;
-            esac
+          import yaml
 
-            echo "Waiting for Frontend quality check (${check_state})."
-            sleep 10
-          done
 
-          echo 'Timed out waiting for the Frontend quality check.' >&2
-          exit 1
+          def gh_api(
+              endpoint: str,
+              *,
+              method: str = "GET",
+              fields: dict[str, str] | None = None,
+              allow_http_errors: tuple[str, ...] = (),
+          ) -> object:
+              cmd = ["gh", "api", "--method", method, endpoint]
+              for key, value in (fields or {}).items():
+                  cmd.extend(["-f", f"{key}={value}"])
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              if proc.returncode != 0:
+                  stderr = proc.stderr.strip()
+                  if any(marker in stderr for marker in allow_http_errors):
+                      return None
+                  raise SystemExit(
+                      f"gh api {method} {endpoint} failed (exit {proc.returncode}): {stderr}"
+                  )
+              stdout = proc.stdout.strip()
+              return json.loads(stdout) if stdout else None
 
-      - name: Enable auto-merge
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge "${PR_URL}" --auto --squash --delete-branch
+
+          def parse_dependabot_update_types(commits: list[dict]) -> list[str]:
+              pattern = re.compile(
+                  r"(?ms)^---\r?\n(updated-dependencies:\r?\n.*?)\r?\n\.\.\.[ \t]*(?:\r?\n|$)"
+              )
+              update_types: list[str] = []
+              for item in commits:
+                  message = ((item.get("commit") or {}).get("message")) or ""
+                  for match in pattern.finditer(message):
+                      parsed = yaml.safe_load(match.group(1))
+                      if not isinstance(parsed, dict):
+                          continue
+                      deps = parsed.get("updated-dependencies")
+                      if not isinstance(deps, list):
+                          continue
+                      for dep in deps:
+                          if isinstance(dep, dict) and dep.get("update-type"):
+                              update_types.append(str(dep["update-type"]))
+              return update_types
+
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner = repo.split("/", 1)[0]
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+
+          explicit_pr = False
+          candidates: list[tuple[int, str | None]] = []
+
+          if event_name == "workflow_run":
+              wf_run = event["workflow_run"]
+              head_sha = wf_run["head_sha"]
+              head_branch = wf_run["head_branch"]
+              prs = wf_run.get("pull_requests") or []
+              if prs:
+                  candidates = [(int(item["number"]), head_sha) for item in prs]
+              else:
+                  listed = gh_api(
+                      f"repos/{repo}/pulls?state=open&base=main&head={owner}:{quote(head_branch, safe='')}&per_page=10"
+                  )
+                  candidates = [(int(item["number"]), head_sha) for item in (listed or [])]
+          elif event_name == "workflow_dispatch":
+              raw_pr = str((event.get("inputs") or {}).get("pr_number") or "").strip()
+              if raw_pr:
+                  explicit_pr = True
+                  candidates = [(int(raw_pr), None)]
+              else:
+                  listed = gh_api(f"repos/{repo}/pulls?state=open&base=main&per_page=30")
+                  candidates = [
+                      (int(item["number"]), None)
+                      for item in (listed or [])
+                      if (item.get("user") or {}).get("login") == "dependabot[bot]"
+                  ]
+          else:
+              raise SystemExit(f"Unsupported event: {event_name}")
+
+          if not candidates:
+              print("No eligible open Dependabot pull requests found.")
+              raise SystemExit(0)
+
+          for pr_number, expected_sha in candidates:
+              pr = gh_api(f"repos/{repo}/pulls/{pr_number}")
+              if not isinstance(pr, dict):
+                  raise SystemExit(f"Unexpected payload for PR #{pr_number}.")
+
+              if pr.get("state") != "open":
+                  print(f"Skipping PR #{pr_number}: state is {pr.get('state')}.")
+                  continue
+
+              author = (pr.get("user") or {}).get("login")
+              base_ref = (pr.get("base") or {}).get("ref")
+              head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+              if author != "dependabot[bot]" or base_ref != "main" or head_repo != repo:
+                  msg = (
+                      f"PR #{pr_number} is not an in-repo Dependabot PR targeting main "
+                      f"(author={author}, base={base_ref}, head_repo={head_repo})."
+                  )
+                  if explicit_pr:
+                      raise SystemExit(msg)
+                  print(f"Skipping: {msg}")
+                  continue
+
+              head_sha = pr["head"]["sha"]
+              head_ref = pr["head"]["ref"]
+              if expected_sha is not None and head_sha != expected_sha:
+                  print(
+                      f"Skipping PR #{pr_number}: head moved from {expected_sha} to {head_sha}."
+                  )
+                  continue
+
+              checks_payload = gh_api(f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100")
+              check_runs = (checks_payload or {}).get("check_runs") or []
+              frontend_runs = sorted(
+                  [
+                      c
+                      for c in check_runs
+                      if (c.get("app") or {}).get("slug") == "github-actions"
+                      and c.get("name") in ("Frontend", "frontend")
+                  ],
+                  key=lambda c: c.get("started_at") or "",
+              )
+              latest = frontend_runs[-1] if frontend_runs else None
+              if (
+                  latest is None
+                  or latest.get("status") != "completed"
+                  or latest.get("conclusion") != "success"
+              ):
+                  state = (
+                      "missing"
+                      if latest is None
+                      else f"{latest.get('status')}:{latest.get('conclusion')}"
+                  )
+                  raise SystemExit(
+                      f"Frontend quality check is not green for PR #{pr_number} ({head_sha}): {state}"
+                  )
+
+              commits = gh_api(f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
+              update_types = parse_dependabot_update_types(commits or [])
+              if not update_types:
+                  raise SystemExit(
+                      f"Could not parse Dependabot update-type metadata from PR #{pr_number} commits."
+                  )
+
+              if "version-update:semver-major" in update_types:
+                  print(
+                      f"Skipping PR #{pr_number}: Major dependency updates remain manual for compatibility review."
+                  )
+                  continue
+
+              for _ in range(6):
+                  if pr.get("mergeable") is not None:
+                      break
+                  time.sleep(5)
+                  pr = gh_api(f"repos/{repo}/pulls/{pr_number}")
+
+              if pr.get("mergeable") is False:
+                  print(
+                      f"Skipping PR #{pr_number}: conflicts with main "
+                      f"(mergeable_state={pr.get('mergeable_state')}); waiting for Dependabot rebase."
+                  )
+                  continue
+
+              gh_api(
+                  f"repos/{repo}/pulls/{pr_number}/merge",
+                  method="PUT",
+                  fields={"merge_method": "squash", "sha": head_sha},
+              )
+              print(f"Squash-merged Dependabot PR #{pr_number} ({head_sha}).")
+
+              gh_api(
+                  f"repos/{repo}/git/refs/heads/{quote(head_ref, safe='/')}",
+                  method="DELETE",
+                  allow_http_errors=("HTTP 404", "HTTP 422"),
+              )
+              print(f"Cleaned up remote branch {head_ref}.")
+          PY
