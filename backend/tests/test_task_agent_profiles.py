@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from task_agent.config import ConfigError
-from task_agent.service import TaskAgentService
+from task_agent.service import DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS, TaskAgentService
 from task_agent.store import BusinessStore
 
 
@@ -90,3 +90,24 @@ def test_new_and_builtin_profiles_default_to_no_configured_cycle_limit(profiles)
     del request["max_cycles"]
     assert profiles.save_profile(request)["max_cycles"] == 0
     assert profiles.get_profile("general")["max_cycles"] == 0
+
+
+@pytest.mark.parametrize("threshold", [1, 1000, DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS, 2**32 - 1])
+def test_profile_persists_context_compression_threshold(profiles, threshold):
+    saved = profiles.save_profile(payload(compress_memory_after_tokens=threshold))
+    assert saved["compress_memory_after_tokens"] == threshold
+    assert profiles.get_profile("research")["compress_memory_after_tokens"] == threshold
+
+
+@pytest.mark.parametrize("threshold", [None, False, True, 0, -1, 1.5, "128000", 2**32])
+def test_profile_rejects_invalid_context_compression_threshold_without_overwriting(profiles, threshold):
+    previous = profiles.save_profile(payload(compress_memory_after_tokens=DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS))
+    with pytest.raises(ValueError, match="Invalid agent limits"):
+        profiles.save_profile(payload(compress_memory_after_tokens=threshold))
+    assert profiles.get_profile("research") == previous
+
+
+def test_profile_without_context_compression_threshold_uses_wsl_default(profiles):
+    request = payload()
+    assert profiles.save_profile(request)["compress_memory_after_tokens"] == DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS
+    assert profiles.get_profile("general")["compress_memory_after_tokens"] == DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS

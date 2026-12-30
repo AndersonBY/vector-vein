@@ -344,6 +344,7 @@ defineExpose({
     v-model:open="open"
     :trigger="['hover', 'click']"
     placement="topRight"
+    overlay-class-name="task-agent-context-popover"
     color="#303030"
     :overlay-style="{ maxWidth: 'min(296px, calc(100vw - 24px))' }"
     :overlay-inner-style="{ padding: '14px 16px', borderRadius: '10px', boxShadow: '0 5px 18px rgba(0, 0, 0, 0.22)' }"
@@ -587,6 +588,17 @@ defineExpose({
 :deep(.context-action-btn):disabled {
   color: rgba(255, 255, 255, 0.35) !important;
   background: transparent !important;
+}
+
+:global(.task-agent-context-popover.ant-popover .ant-popover-inner) {
+  background: rgba(24, 24, 27, 0.94) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  color: rgba(255, 255, 255, 0.92) !important;
+}
+
+:global(.task-agent-context-popover.ant-popover .ant-popover-arrow::before),
+:global(.task-agent-context-popover.ant-popover .ant-popover-arrow::after) {
+  background: rgba(24, 24, 27, 0.94) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

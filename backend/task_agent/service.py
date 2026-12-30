@@ -19,9 +19,10 @@ from .store import BusinessStore, now
 from .permissions import validate_permission_mode
 
 MAX_CYCLE_LIMIT = 2**32 - 1
+DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS = 128_000
 CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 ACTIVE_STATUSES = {"PENDING", "PROCESSING"}
-DEFAULT_PROFILE = {"agent_id": "general", "name": "", "description": "", "instructions": "", "max_cycles": 0, "allow_file_writes": True, "allow_shell": True, "shell": "auto", "allow_sub_agents": True, "permission_mode": "auto", "workflow_ids": [], "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": []}
+DEFAULT_PROFILE = {"agent_id": "general", "name": "", "description": "", "instructions": "", "max_cycles": 0, "compress_memory_after_tokens": DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS, "allow_file_writes": True, "allow_shell": True, "shell": "auto", "allow_sub_agents": True, "permission_mode": "auto", "workflow_ids": [], "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": []}
 
 
 @lru_cache(maxsize=1)
@@ -206,7 +207,7 @@ class TaskAgentService:
         return copied
 
     def list_profiles(self):
-        return [self.get_profile("general"), *[{"allow_shell": False, "shell": "auto", "allow_sub_agents": False, "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": [], **p} for p in self.store.profiles() if p["agent_id"] != "general"]]
+        return [self.get_profile("general"), *[{"allow_shell": False, "shell": "auto", "allow_sub_agents": False, "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": [], "compress_memory_after_tokens": DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS, **p} for p in self.store.profiles() if p["agent_id"] != "general"]]
 
     def get_profile(self, agent_id):
         agent_id = required_id(agent_id, "agent ID")
@@ -215,7 +216,7 @@ class TaskAgentService:
         profile = self.store.get_profile(agent_id)
         if profile is None:
             raise KeyError(agent_id)
-        return {"allow_shell": False, "shell": "auto", "allow_sub_agents": False, "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": [], **profile}
+        return {"allow_shell": False, "shell": "auto", "allow_sub_agents": False, "skill_ids": [], "mcp_tool_ids": [], "knowledge_base_ids": [], "compress_memory_after_tokens": DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS, **profile}
 
     def save_profile(self, payload):
         agent_id = required_id(payload.get("agent_id"), "agent ID")
@@ -224,6 +225,7 @@ class TaskAgentService:
         if agent_id != "general" or instructions != "":
             instructions = required_text(instructions, "instructions", 32768)
         cycles = payload.get("max_cycles", 0)
+        compress_memory_after_tokens = payload.get("compress_memory_after_tokens", DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS)
         writes = payload.get("allow_file_writes", True)
         permission_mode = validate_permission_mode(payload.get("permission_mode", "auto"))
         shell_enabled = payload.get("allow_shell", False)
@@ -232,7 +234,10 @@ class TaskAgentService:
         if not isinstance(shell_enabled, bool) or not isinstance(sub_agents, bool) or shell not in ("auto", "bash", "git-bash", "pwsh", "powershell"):
             raise ValueError("Invalid agent tool settings")
         description = payload.get("description", "")
-        if type(cycles) is not int or not 0 <= cycles <= MAX_CYCLE_LIMIT or not isinstance(writes, bool):
+        if (type(cycles) is not int or not 0 <= cycles <= MAX_CYCLE_LIMIT
+                or type(compress_memory_after_tokens) is not int
+                or not 1 <= compress_memory_after_tokens <= MAX_CYCLE_LIMIT
+                or not isinstance(writes, bool)):
             raise ValueError("Invalid agent limits")
         if not isinstance(description, str) or len(description) > 1000:
             raise ValueError("Invalid description")
@@ -260,7 +265,7 @@ class TaskAgentService:
             raise ValueError("Choose a model before setting reasoning effort")
         previous = self.store.get_profile(agent_id)
         timestamp = now()
-        profile = dict(agent_id=agent_id, name=name, instructions=instructions, description=description.strip(), max_cycles=cycles, allow_file_writes=writes, allow_shell=shell_enabled, shell=shell, allow_sub_agents=sub_agents, permission_mode=permission_mode, workflow_ids=workflow_ids, skill_ids=list(skill_ids), mcp_tool_ids=list(mcp_tool_ids), knowledge_base_ids=list(knowledge_base_ids))
+        profile = dict(agent_id=agent_id, name=name, instructions=instructions, description=description.strip(), max_cycles=cycles, compress_memory_after_tokens=compress_memory_after_tokens, allow_file_writes=writes, allow_shell=shell_enabled, shell=shell, allow_sub_agents=sub_agents, permission_mode=permission_mode, workflow_ids=workflow_ids, skill_ids=list(skill_ids), mcp_tool_ids=list(mcp_tool_ids), knowledge_base_ids=list(knowledge_base_ids))
         profile.update(model_provider=provider, model=model, reasoning_effort=effort,
                        created_at=(previous or {}).get("created_at") or (previous or {}).get("updated_at") or timestamp,
                        updated_at=timestamp)
@@ -419,6 +424,7 @@ class TaskAgentService:
                 snapshot["mcp_tool_ids_override"] = list(explicit_mcp_ids)
             profile = {**profile, "permission_mode": permission_mode or profile.get("permission_mode", "auto"), "mcp_tool_ids": list(effective_mcp_ids)}
             snapshot["agent_profile"] = profile
+            snapshot["memory_compact_threshold"] = profile["compress_memory_after_tokens"]
             from .host import command_shell
             snapshot["command_shell"] = command_shell(profile)
             snapshot["engine_version"] = _engine_version()

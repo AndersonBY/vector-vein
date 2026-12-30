@@ -49,6 +49,7 @@ async function editor(run,{creating=false}={}){
 test('Agent editor keeps failed drafts, guards unsaved navigation and leaves after a successful create',async()=>{
  await editor(async(vm,state)=>{
   vm.draft.value.name='新建资料助手';vm.draft.value.instructions='核实来源并交付报告。'
+  assert.equal(vm.draft.value.compress_memory_after_tokens,128000)
   assert.equal(vm.cycleLimitEnabled.value,false);assert.equal(vm.draft.value.max_cycles,0)
   vm.cycleLimitEnabled.value=true;assert.equal(vm.draft.value.max_cycles,50)
   vm.draft.value.max_cycles=1200;vm.cycleLimitEnabled.value=false
@@ -61,6 +62,7 @@ test('Agent editor keeps failed drafts, guards unsaved navigation and leaves aft
   state.request=async(_action,payload)=>({status:200,data:{...payload,updated_at:'2026-11-05T12:00:00Z'}})
   await vm.save();assert.equal(vm.dirty.value,false);assert.equal(state.replaced[0].name,'taskAgentEdit');assert.equal(state.leaveAtReplace,true);assert.equal(state.successes.length,1)
   assert.equal(state.calls.filter(call=>call.action==='save_profile').at(-1).payload.max_cycles,0)
+  assert.equal(state.calls.filter(call=>call.action==='save_profile').at(-1).payload.compress_memory_after_tokens,128000)
  },{creating:true})
 })
 

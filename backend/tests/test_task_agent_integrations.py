@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from api import task_agent_api
-from task_agent.host import DesktopTaskAgentHost, desktop_tool_registry
+from task_agent.host import DesktopTaskAgentHost, compaction_budget_metadata, desktop_tool_registry, runtime_factory_with_compaction_threshold
 from task_agent.mcp_library import build_mcp_function_tool, namespace_mcp_tool_name
 from task_agent.permissions import requires_approval
 from task_agent.service import TaskAgentService, TaskConflict
@@ -42,6 +42,32 @@ class FakeProcess:
         if method == "thread/events/list":
             return {"events": [], "more": False, "nextCursor": None, "throughCursor": None}
         return {}
+
+
+def test_compaction_budget_scales_for_small_context_models():
+    assert compaction_budget_metadata({"context_length": 32_768, "max_output_tokens": 32_768}) == {
+        "reserved_output_tokens": 8_192,
+        "autocompact_buffer_tokens": 3_276,
+    }
+    assert compaction_budget_metadata({"context_length": 128_000, "max_output_tokens": None}) == {
+        "reserved_output_tokens": 16_000,
+        "autocompact_buffer_tokens": 12_800,
+    }
+    assert compaction_budget_metadata({"context_length": None}) == {}
+
+
+def test_runtime_factory_applies_configured_compaction_threshold_to_initial_runtime():
+    from types import SimpleNamespace
+    from vv_agent.memory.manager import MemoryManager
+
+    class Kernel:
+        def runtime(self, _agent, _config, _task, *, session_id, store):
+            return SimpleNamespace(memory_manager=MemoryManager(), session_id=session_id, store=store)
+
+    runtime = runtime_factory_with_compaction_threshold(Kernel())(
+        "store", "agent", SimpleNamespace(metadata={"memory_compact_threshold": 64_000}), None, "session"
+    )
+    assert runtime.memory_manager.compact_threshold == 64_000
 
 
 @pytest.fixture
@@ -311,6 +337,7 @@ def test_task_freezing_per_task_overrides_idempotent_retries_and_compact_views(s
         "description": "",
         "instructions": "Use frozen capabilities.",
         "max_cycles": 10,
+        "compress_memory_after_tokens": 64000,
         "allow_file_writes": True,
         "allow_shell": False,
         "allow_sub_agents": False,
@@ -333,6 +360,7 @@ def test_task_freezing_per_task_overrides_idempotent_retries_and_compact_views(s
     assert public_snap["skills"][0]["version"] == 1
     assert "location" not in public_snap["skills"][0]  # compact public view omits filesystem paths
     assert [t["namespaced_name"] for t in public_snap["mcp_tools"]] == [ns_echo]
+    assert public_snap["memory_compact_threshold"] == 64000
     assert "input_schema" not in public_snap["mcp_tools"][0]  # compact public view omits bulky input_schema
 
     # Stored DB snapshot retains location, bundle_path, input_schema, connection_fingerprint, and NEVER secrets

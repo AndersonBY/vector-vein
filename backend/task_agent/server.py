@@ -12,7 +12,7 @@ consume_inherited_workflow_bridge()
 
 from vv_agent.app_server import AppServer, StdioJsonlTransport  # noqa: E402
 from utilities.config import config  # noqa: E402
-from .host import DesktopTaskAgentHost  # noqa: E402
+from .host import DesktopTaskAgentHost, runtime_factory_with_compaction_threshold  # noqa: E402
 from .session_storage import open_session_store  # noqa: E402
 
 
@@ -29,6 +29,7 @@ def serve() -> int:
     with ExitStack() as stack:
         store = stack.enter_context(open_session_store(task_root, create=True))
         server = AppServer(transport=StdioJsonlTransport(), host=host, store=store, worker_level=3)
+        server.kernel.runtime_factory = runtime_factory_with_compaction_threshold(server.kernel)
         stack.callback(server.kernel.close)
         if os.name == "nt":
             from .windows_commands import command_manager

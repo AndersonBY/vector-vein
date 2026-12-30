@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from vv_agent import Agent, DefaultAppServerHost, RunConfig, ToolPolicy
+from vv_agent import Agent, AgentTask, DefaultAppServerHost, RunConfig, ToolPolicy
 from vv_agent.types import SubAgentConfig
 from vv_agent.runtime.shell import resolve_shell_invocation
 from vv_agent.app_server.host import model_summary
@@ -17,6 +18,7 @@ from vv_agent.workspace.local import LocalWorkspaceBackend
 
 from .config import MAX_CYCLE_LIMIT, DesktopModelProvider, build_model_snapshot, current_llm_settings, resolve_snapshot
 from .permissions import FILE_TOOLS as PATH_TOOLS, requires_approval
+from .service import DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS
 
 
 READ_ONLY_TOOLS = ["ask_user", "todo_write", "find_files", "file_info", "read_file", "search_files", "read_image"]
@@ -29,6 +31,48 @@ SKILL_TOOLS = ["activate_skill"]
 def execution_cycle_budget(profile):
     # The SDK requires a positive uint32; None falls back to 10 instead of disabling the limit.
     return profile.get("max_cycles", 0) or MAX_CYCLE_LIMIT
+
+
+def compaction_budget_metadata(snapshot: dict) -> dict[str, int]:
+    """Keep small-context models from compacting after only a few messages."""
+    context_length = snapshot.get("context_length")
+    if type(context_length) is not int or context_length <= 0:
+        return {}
+    reserved = min(16_000, max(1_024, context_length // 4))
+    max_output_tokens = snapshot.get("max_output_tokens")
+    if type(max_output_tokens) is int and max_output_tokens > 0:
+        reserved = min(reserved, max_output_tokens)
+    buffer = min(13_000, max(1_024, context_length // 10))
+    if reserved + buffer >= context_length:
+        buffer = max(256, context_length - reserved - 256)
+    return {"reserved_output_tokens": reserved, "autocompact_buffer_tokens": buffer}
+
+
+def configured_compaction_threshold(snapshot: dict) -> int:
+    profile = snapshot.get("agent_profile", {})
+    threshold = snapshot.get(
+        "memory_compact_threshold",
+        profile.get("compress_memory_after_tokens", DEFAULT_COMPRESS_MEMORY_AFTER_TOKENS),
+    )
+    if type(threshold) is not int or not 1 <= threshold <= MAX_CYCLE_LIMIT:
+        raise ValueError("Invalid task compression threshold")
+    return threshold
+
+
+def runtime_factory_with_compaction_threshold(kernel):
+    def build_runtime(store, agent, config, task: AgentTask | None, session_id: str):
+        threshold = config.metadata.get("memory_compact_threshold")
+        if threshold is not None:
+            if type(threshold) is not int or not 1 <= threshold <= MAX_CYCLE_LIMIT:
+                raise ValueError("Invalid task compression threshold")
+            if task is not None:
+                task = replace(task, memory_compact_threshold=threshold)
+        runtime = kernel.runtime(agent, config, task, session_id=session_id, store=store)
+        if threshold is not None and task is None:
+            runtime.memory_manager.compact_threshold = threshold
+        return runtime
+
+    return build_runtime
 
 
 def desktop_tool_registry(permission_mode=None, approval_provider=None, *, knowledge_binding=None):
@@ -283,6 +327,7 @@ class DesktopTaskAgentHost(DefaultAppServerHost):
         # Native model selections override requests without changing the frozen runtime identity.
         model_snapshot = snapshot
         summary_alias = f"desktop-summary/{request.thread_id}"
+        compact_threshold = configured_compaction_threshold(snapshot)
         return RunConfig(
             approval_provider=approval_provider,
             model=resolved,
@@ -303,6 +348,8 @@ class DesktopTaskAgentHost(DefaultAppServerHost):
             metadata={"task_id": request.thread_id,
                       "memory_summary_backend": snapshot["backend"],
                       "memory_summary_model": summary_alias,
+                      "memory_compact_threshold": compact_threshold,
+                      **compaction_budget_metadata(snapshot),
                       **({"workspace_roots": snapshot["project"]["roots"]} if snapshot.get("project") else {}),
                       **({"allow_outside_workspace_paths": True} if (permission_mode or skill_roots) else {}),
                       **({"available_skills": available_skills, "skill_roots": skill_roots} if available_skills else {}),
