@@ -3,7 +3,17 @@ from unittest.mock import Mock
 
 import pytest
 
+import bootstrap
 from api import remote_api
+
+
+def test_update_checker_uses_project_and_packaged_versions(tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap, "APP_ROOT", tmp_path)
+    monkeypatch.setenv("VECTORVEIN_VERSION", "0.3.6")
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.1.0"\n', encoding="utf-8")
+    assert remote_api.OfficialSiteAPI().version == "1.1.0"
+    (tmp_path / "version.txt").write_text("1.1.1\n", encoding="utf-8")
+    assert remote_api.OfficialSiteAPI().version == "1.1.1"
 
 
 @pytest.fixture
@@ -59,7 +69,7 @@ def test_update_compares_numeric_versions_and_caches_success(update_api, version
     assert result["status"] == 200
     assert result["data"] == {**original["data"], "updatable": updatable}
     assert response == original
-    cache.set.assert_called_once_with("update_info", result["data"], expire=600)
+    cache.set.assert_called_once_with("update_info:1.2.3", result["data"], expire=600)
     request.assert_called_once_with("GET", "/api/v1/client-software/update-info", {"platform": "windows"})
     cache.get.return_value = result["data"]
     assert api.get_update_info({}) == result

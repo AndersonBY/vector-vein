@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -13,6 +14,15 @@ APP_ROOT = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parent
 )
+
+
+def app_version() -> str:
+    # PyInstaller puts version.txt beside the executables, outside _internal.
+    version_file = APP_ROOT / "version.txt"
+    if version_file.is_file():
+        return version_file.read_text(encoding="utf-8").strip()
+    with (APP_ROOT / "pyproject.toml").open("rb") as project:
+        return tomllib.load(project)["project"]["version"]
 
 
 def _install_windowless_os_system_guard() -> None:

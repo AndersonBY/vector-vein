@@ -13,7 +13,7 @@ import webview
 from webview.dom import DOMEventHandler
 from webview.window import Window
 
-from bootstrap import APP_ROOT
+from bootstrap import APP_ROOT, app_version
 
 from utilities.upgrade_backup import UpgradeBackupError
 
@@ -60,17 +60,13 @@ class MainServer:
         self._startup_thread: threading.Thread | None = None
         # Initialize debug and version info
         debug_flag_path = APP_ROOT / "DEBUG"
-        version_path = APP_ROOT / "version.txt"
 
         if debug_flag_path.exists():
             self.DEBUG = debug_flag_path.read_text() == "1"
         else:
             self.DEBUG = os.environ.get("VECTORVEIN_DEBUG", "0") == "1"
         configure_webview_remote_debugging(self.DEBUG)
-        if version_path.exists():
-            VERSION = version_path.read_text().strip()
-        else:
-            VERSION = os.environ.get("VECTORVEIN_VERSION", "0.0.1")
+        VERSION = app_version()
 
         # Create data directories
         data_path = Path(config.data_path)

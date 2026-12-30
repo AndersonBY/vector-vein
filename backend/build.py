@@ -131,8 +131,8 @@ def main():
         project_version = tomllib.load(project_file)["project"]["version"]
     parser = argparse.ArgumentParser(description="Build software.")
     parser.add_argument(
-        "-v", "--version", default=os.getenv("VECTORVEIN_VERSION", project_version),
-        help=f"version number, default: VECTORVEIN_VERSION or {project_version}"
+        "-v", "--version", default=project_version,
+        help=f"version number, default: {project_version}"
     )
     parser.add_argument(
         "-t", "--type", default="production", help="build type: development(d) or production(p) or frontend(f)"

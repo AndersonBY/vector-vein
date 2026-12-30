@@ -2,10 +2,9 @@
 # @Date:   2023-05-15 02:02:39
 # @Last Modified by:   Bi Ying
 # @Last Modified time: 2024-06-25 15:22:18
-import os
 import re
-from pathlib import Path
 
+from bootstrap import app_version
 from utilities.general import mprint_with_name
 from utilities.config import Settings, cache
 from utilities.network import new_httpx_client
@@ -39,14 +38,11 @@ class OfficialSiteAPI:
     name = "official_site"
 
     def __init__(self):
-        self.version = os.environ.get("VECTORVEIN_VERSION", "0.3.7")
-
-        version_file = Path(__file__).parent.parent / "version.txt"
-        if version_file.exists():
-            self.version = version_file.read_text().strip()
+        self.version = app_version()
 
     def get_update_info(self, payload):
-        cached = cache.get("update_info")
+        cache_key = f"update_info:{self.version}"
+        cached = cache.get(cache_key)
         if cached:
             return JResponse(data=cached)
         response = request("GET", "/api/v1/client-software/update-info", payload)
@@ -65,7 +61,7 @@ class OfficialSiteAPI:
         except ValueError:
             return JResponse(status=502, msg="Invalid update version")
         response_data = {**response_data, "updatable": official > current}
-        cache.set("update_info", response_data, expire=600)
+        cache.set(cache_key, response_data, expire=600)
         return JResponse(data=response_data)
 
     def list_templates(self, payload):

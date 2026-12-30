@@ -6,29 +6,20 @@ import io
 import contextlib
 import json
 import os
-import re
 import sys
 from copy import deepcopy
 from pathlib import Path
 
-from bootstrap import APP_ROOT
+from bootstrap import APP_ROOT, app_version
 
 
 def read_json(file: Path):
     return json.loads(file.read_text(encoding="utf-8-sig"))
 
 
-def version():
-    file = APP_ROOT / "version.txt"
-    if file.exists():
-        return file.read_text(encoding="utf-8").strip()
-    match = re.search(r'^version\s*=\s*"([^"]+)"', (APP_ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)
-    return match.group(1) if match else "unknown"
-
-
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--version", action="version", version=version())
+    result.add_argument("--version", action="version", version=app_version())
     result.add_argument("--workspace", type=Path, default=APP_ROOT, help="Desktop installation or isolated workspace directory")
     result.add_argument("--settings", type=Path, help="External vv-llm settings for this process; never copied into the database")
     result.add_argument("--output-dir", type=Path, help="Artifact directory for this process")
@@ -196,7 +187,7 @@ def execute(args):
             service.stop()
 
     if args.group == "init":
-        return {"workspace": str(Path.cwd()), "version": version()}, 0
+        return {"workspace": str(Path.cwd()), "version": app_version()}, 0
     from api.workflow_api import WorkflowAPI
     from models import Workflow as WorkflowModel, WorkflowRunRecord
     from utilities.workflow import WorkflowData
