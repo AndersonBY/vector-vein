@@ -224,11 +224,32 @@ test('completed reasoning separated from tools by intermediate assistant text fo
     { id: 'r3', kind: 'reasoning', turn_id: 'one', cycle: 3, text: 'live thought', isStreaming: true, final: false, created_at: '2026-11-05T01:00:06Z' },
   ], { taskStatus: 'PROCESSING' })
   assert.equal(rows.some(row => row.kind === 'reasoning' && !row.isStreaming), false)
-  assert.deepEqual(rows.map(row => row.kind), ['user', 'activity', 'assistant', 'reasoning'])
-  assert.equal(rows[1].id, 'activity:t1')
-  assert.deepEqual(rows[1].entries.map(item => item.id), ['r1', 't1', 'r2', 't2'])
+  assert.deepEqual(rows.map(row => row.kind), ['user', 'assistant', 'activity', 'reasoning'])
+  assert.equal(rows[2].id, 'activity:t1')
+  assert.deepEqual(rows[2].entries.map(item => item.id), ['r1', 't1', 'r2', 't2'])
   assert.equal(rows[3].id, 'r3')
   assert.equal(rows[3].isStreaming, true)
+})
+
+test('streaming conversation keeps each assistant message before its following activity', async () => {
+  const { taskConversationRows } = await import('../src/utils/taskAgentTimeline.js')
+  const rows = taskConversationRows([
+    { id: 'u1', kind: 'user', turn_id: 'one', text: '分析工作区', created_at: '2026-11-05T01:00:00Z' },
+    { id: 'a1', kind: 'assistant', turn_id: 'one', text: '我先查看项目结构。', final: false, created_at: '2026-11-05T01:00:01Z' },
+    { id: 't1', kind: 'tool', turn_id: 'one', tool_name: 'list_directory', status: 'success', created_at: '2026-11-05T01:00:02Z' },
+    { id: 'a2', kind: 'assistant', turn_id: 'one', text: '接着读取配置文件。', final: false, created_at: '2026-11-05T01:00:03Z' },
+    { id: 't2', kind: 'tool', turn_id: 'one', tool_name: 'read_file', status: 'success', created_at: '2026-11-05T01:00:04Z' },
+    { id: 'a3', kind: 'assistant', turn_id: 'one', text: '最后检查入口。', final: false, created_at: '2026-11-05T01:00:05Z' },
+    { id: 't3', kind: 'tool', turn_id: 'one', tool_name: 'grep', status: 'success', created_at: '2026-11-05T01:00:06Z' },
+    { id: 'r1', kind: 'reasoning', turn_id: 'one', text: '整理结果', isStreaming: true, final: false, created_at: '2026-11-05T01:00:07Z' },
+  ], { taskStatus: 'PROCESSING' })
+
+  assert.deepEqual(rows.map(row => row.kind), [
+    'user', 'assistant', 'activity', 'assistant', 'activity', 'assistant', 'activity', 'reasoning',
+  ])
+  assert.deepEqual(rows.map(row => row.id), [
+    'u1', 'a1', 'activity:t1', 'a2', 'activity:t2', 'a3', 'activity:t3', 'r1',
+  ])
 })
 
 test('completed reasoning trailing after activity folds into the preceding activity while streaming final text', async () => {

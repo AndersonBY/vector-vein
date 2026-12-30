@@ -359,14 +359,9 @@ export function taskConversationRows(entries, options = {}) {
         }
         compactDetails = folded
       }
-      // The simplified task view presents the activity summary before the
-      // live reasoning preview, matching the VectorVein task timeline.
-      const hasReasoning = compactDetails.some(item => item.kind === 'reasoning')
-      if (hasActivity && hasReasoning) {
-        compactDetails.sort((left, right) => (
-          (left.kind === 'activity' ? 0 : 1) - (right.kind === 'activity' ? 0 : 1)
-        ))
-      }
+      // `taskActivityRows` already preserves the event order. Keep that order
+      // so an intermediate assistant message stays beside the activity it
+      // introduced while the turn is still streaming.
       rows.push(...compactDetails)
     }
     steps = []
