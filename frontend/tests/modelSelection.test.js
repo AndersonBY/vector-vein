@@ -257,8 +257,8 @@ for (const name of ['UniversalLlm', 'CustomModel', 'LocalLlm']) {
       .replace(/(['"])\.\/_(?:BaseLLM)\.vue\1/g, "'virtual:workflow-base'")
       .replace(/(['"])\.\/(?:UniversalLlm|CustomModel|LocalLlm)(?:\.js)?\1/g, "'virtual:workflow-template'")
     const server = await setupModules({
-      '/workflow-selection-test.js': source.replace("'@vue-flow/core'", "'virtual:workflow-flow'"),
-      'virtual:workflow-flow': 'import {toRef} from "vue"; export const useVueFlow=()=>({edges:toRef(globalThis.__workflowSelectionCatalog,"edges")})',
+      '/workflow-selection-test.js': source.replace("'@xyflow/vue'", "'virtual:workflow-flow'"),
+      'virtual:workflow-flow': 'import {toRef,ref} from "vue"; export const useVueFlow=()=>({getEdges:toRef(globalThis.__workflowSelectionCatalog,"edges"),getNodes:ref([])})',
       '@/components/ModelSelector.vue': await componentSource('../src/components/ModelSelector.vue', 'workflow-model-selector'),
       '@/stores/modelCatalog': 'export const useModelCatalogStore = () => globalThis.__workflowSelectionCatalog',
       '@/utils/modelCatalog': await readFile(new URL('../src/utils/modelCatalog.js', import.meta.url), 'utf8'),

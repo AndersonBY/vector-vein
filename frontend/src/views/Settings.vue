@@ -47,6 +47,7 @@ import { validRerankSelection } from '@/components/settings/retrievalSettings'
 
 const { t } = useI18n()
 const loading = ref(true)
+const loadError = ref(false)
 
 const userSettings = useUserSettingsStore()
 const modelCatalogStore = useModelCatalogStore()
@@ -64,52 +65,61 @@ const savedSettingsHash = ref('')
 const savedShortcutsHash = ref('')
 const endpointEditor = ref(null)
 const endpointDraftDirty = ref(false)
-const unsavedChanges = computed(() => !loading.value &&
+const unsavedChanges = computed(() => !loading.value && !loadError.value &&
   (endpointDraftDirty.value || hashObject(settingForm.data) !== savedSettingsHash.value))
 onBeforeRouteLeave(() => !unsavedChanges.value || window.confirm(t('settings.leave_unsaved_confirm')))
 
-onBeforeMount(async () => {
-  const defaultSettingsResp = await settingAPI('get_default_settings')
-  const res = await settingAPI('get', {})
+const loadSettings = async () => {
+  loading.value = true
+  loadError.value = false
 
-  userSettings.setSetting(res.data)
+  try {
+    const defaultSettingsResp = await settingAPI('get_default_settings')
+    const res = await settingAPI('get', {})
 
-  const userData = res.data.data || {}
-  settingForm.id = res.data.id
-  settingForm.data = deepCopy({ ...defaultSettingsResp.data, ...userData })
-  settingForm.data.llm_settings ||= {}
-  settingForm.data.llm_settings.embedding_backends ||= {}
-  settingForm.data.llm_settings.rerank_backends ||= {}
-  settingForm.data.knowledge_retrieval ||= {}
-  settingForm.data.knowledge_retrieval.rerank ||= { provider: '', model: '' }
-  settingForm.data.model_preferences ||= {}
-  settingForm.data.task_agent_approval ||= { model_provider: '', model: '' }
-  settingForm.data.notifications ||= { enabled: false, language: 'zh-CN' }
+    userSettings.setSetting(res.data)
 
-  // Merge API settings from response
-  if (res.data.api) {
-    settingForm.data.api = {
-      ...settingForm.data.api,
-      ...res.data.api
+    const userData = res.data.data || {}
+    settingForm.id = res.data.id
+    settingForm.data = deepCopy({ ...defaultSettingsResp.data, ...userData })
+    settingForm.data.llm_settings ||= {}
+    settingForm.data.llm_settings.embedding_backends ||= {}
+    settingForm.data.llm_settings.rerank_backends ||= {}
+    settingForm.data.knowledge_retrieval ||= {}
+    settingForm.data.knowledge_retrieval.rerank ||= { provider: '', model: '' }
+    settingForm.data.model_preferences ||= {}
+    settingForm.data.task_agent_approval ||= { model_provider: '', model: '' }
+    settingForm.data.notifications ||= { enabled: false, language: 'zh-CN' }
+
+    // Merge API settings from response
+    if (res.data.api) {
+      settingForm.data.api = {
+        ...settingForm.data.api,
+        ...res.data.api
+      }
     }
-  }
 
-  // Set default API settings if not present
-  if (!settingForm.data.api) {
-    settingForm.data.api = {
-      enabled: true,
-      host: '127.0.0.1',
-      port: 8787,
-      current_url: ''
+    // Set default API settings if not present
+    if (!settingForm.data.api) {
+      settingForm.data.api = {
+        enabled: true,
+        host: '127.0.0.1',
+        port: 8787,
+        current_url: ''
+      }
     }
+
+    savedSettingsHash.value = hashObject(settingForm.data)
+    savedShortcutsHash.value = hashObject(settingForm.data.shortcuts || {})
+  } catch (error) {
+    console.error('Failed to load settings:', error)
+    loadError.value = true
+  } finally {
+    loading.value = false
   }
+}
 
-
-  savedSettingsHash.value = hashObject(settingForm.data)
-  savedShortcutsHash.value = hashObject(settingForm.data.shortcuts || {})
-
-  loading.value = false
-})
+onBeforeMount(loadSettings)
 
 const selectFolder = async (settingsKey) => {
   try {
@@ -302,15 +312,34 @@ const websiteDomainOptions = [
         </div>
 
         <div class="settings-content custom-scrollbar">
-          <a-card v-show="selectedKeys == 'desktop'" :bordered="false" class="settings-section" :title="t('settings.desktop_window.title')" :loading="loading">
+          <div v-if="loading" class="settings-state settings-loading-state" role="status" aria-live="polite">
+            <div class="settings-state-icon" aria-hidden="true">
+              <DatabaseNetworkPoint :size="22" />
+            </div>
+            <a-spin size="small" />
+            <h2>{{ t('settings.loading_config') }}</h2>
+            <p>{{ t('settings.loading_config_hint') }}</p>
+          </div>
+
+          <div v-else-if="loadError" class="settings-state settings-error-state" role="alert">
+            <div class="settings-state-icon is-error" aria-hidden="true">
+              <Api :size="22" />
+            </div>
+            <h2>{{ t('settings.loading_failed') }}</h2>
+            <p>{{ t('settings.loading_failed_hint') }}</p>
+            <a-button type="primary" @click="loadSettings">{{ t('settings.retry_loading') }}</a-button>
+          </div>
+
+          <template v-else>
+          <a-card v-show="selectedKeys == 'desktop'" :bordered="false" class="settings-section" :title="t('settings.desktop_window.title')">
             <DesktopWindowSettings v-if="!loading && selectedKeys[0] === 'desktop'" />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'notifications'" :bordered="false" class="settings-section" :title="t('settings.notifications')" :loading="loading">
+          <a-card v-show="selectedKeys == 'notifications'" :bordered="false" class="settings-section" :title="t('settings.notifications')">
             <NotificationSettings v-if="!loading" v-model="settingForm.data.notifications" />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'endpoints'" :bordered="false" class="settings-section" :title="t('settings.endpoints')" :loading="loading">
+          <a-card v-show="selectedKeys == 'endpoints'" :bordered="false" class="settings-section" :title="t('settings.endpoints')">
             <EndpointSettings
               ref="endpointEditor"
               :saving="saving"
@@ -323,7 +352,7 @@ const websiteDomainOptions = [
             />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'llms'" :bordered="false" class="settings-section" :title="t('settings.llms')" :loading="loading">
+          <a-card v-show="selectedKeys == 'llms'" :bordered="false" class="settings-section" :title="t('settings.llms')">
             <LLMTabsSettings
               v-if="settingForm.data.llm_settings?.backends && settingForm.data.llm_settings?.endpoints"
               v-model="settingForm.data.llm_settings.backends"
@@ -331,7 +360,7 @@ const websiteDomainOptions = [
             />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'model_preferences'" :bordered="false" class="settings-section" :title="t('components.model_picker.preferences_title')" :loading="loading">
+          <a-card v-show="selectedKeys == 'model_preferences'" :bordered="false" class="settings-section" :title="t('components.model_picker.preferences_title')">
             <ModelPreferenceSettings
               v-if="!loading"
               v-model="settingForm.data.model_preferences"
@@ -346,7 +375,7 @@ const websiteDomainOptions = [
             <TaskAgentApprovalSettings v-if="!loading" v-model="settingForm.data.task_agent_approval" :options="preferenceOptions" />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'custom_llms'" :bordered="false" class="settings-section" :title="t('settings.custom_llms')" :loading="loading">
+          <a-card v-show="selectedKeys == 'custom_llms'" :bordered="false" class="settings-section" :title="t('settings.custom_llms')">
             <a-skeleton v-if="loading" active />
             <CustomLLMSettings
               v-else
@@ -356,7 +385,7 @@ const websiteDomainOptions = [
             />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'embedding_models'" :bordered="false" class="settings-section" :title="t('settings.embedding_models')" :loading="loading">
+          <a-card v-show="selectedKeys == 'embedding_models'" :bordered="false" class="settings-section" :title="t('settings.embedding_models')">
             <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="embedding" /></template>
             <EmbeddingTabsSettings
               v-if="settingForm.data.llm_settings?.embedding_backends && settingForm.data.llm_settings?.endpoints"
@@ -365,7 +394,7 @@ const websiteDomainOptions = [
             />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'rerank_models'" :bordered="false" class="settings-section" :title="t('settings.rerank_models')" :loading="loading">
+          <a-card v-show="selectedKeys == 'rerank_models'" :bordered="false" class="settings-section" :title="t('settings.rerank_models')">
             <template #extra><VekaiSettings v-if="!loading" v-model="settingForm.data" kind="rerank" /></template>
             <RerankSettings
               v-if="!loading"
@@ -375,7 +404,7 @@ const websiteDomainOptions = [
             />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'asr'" :bordered="false" class="settings-section" :title="t('settings.asr')" :loading="loading">
+          <a-card v-show="selectedKeys == 'asr'" :bordered="false" class="settings-section" :title="t('settings.asr')">
             <template v-if="settingForm.data.asr">
             <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
               <a-form-item :label="t('settings.provider_for_asr')">
@@ -410,11 +439,11 @@ const websiteDomainOptions = [
             </template>
           </a-card>
 
-          <a-card v-show="selectedKeys == 'tts'" :bordered="false" class="settings-section" :title="t('settings.tts')" :loading="loading">
+          <a-card v-show="selectedKeys == 'tts'" :bordered="false" class="settings-section" :title="t('settings.tts')">
             <TTSSettings v-model="settingForm.data.tts" />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'web_search'" :bordered="false" class="settings-section" :title="t('settings.web_search')" :loading="loading">
+          <a-card v-show="selectedKeys == 'web_search'" :bordered="false" class="settings-section" :title="t('settings.web_search')">
             <a-tabs tab-position="left">
               <a-tab-pane key="jina.ai" tab="jina.ai">
                 <a-flex vertical justify="center" gap="middle">
@@ -455,7 +484,7 @@ const websiteDomainOptions = [
             </a-tabs>
           </a-card>
 
-          <a-card v-show="selectedKeys == 'api'" :bordered="false" class="settings-section" :title="t('settings.api_settings')" :loading="loading">
+          <a-card v-show="selectedKeys == 'api'" :bordered="false" class="settings-section" :title="t('settings.api_settings')">
             <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
               <a-form-item :label="t('settings.api_enabled')">
                 <a-switch v-model:checked="settingForm.data.api.enabled" />
@@ -486,7 +515,7 @@ const websiteDomainOptions = [
             </a-form>
           </a-card>
 
-          <a-card v-show="selectedKeys == 'email'" :bordered="false" class="settings-section" :title="t('settings.email_settings')" :loading="loading">
+          <a-card v-show="selectedKeys == 'email'" :bordered="false" class="settings-section" :title="t('settings.email_settings')">
             <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
               <a-form-item :label="t('settings.email_user')">
                 <a-input v-model:value="settingForm.data.email.user" />
@@ -510,11 +539,11 @@ const websiteDomainOptions = [
             </a-form>
           </a-card>
 
-          <a-card v-if="selectedKeys == 'shortcut'" :bordered="false" class="settings-section" :title="t('settings.shortcut_settings')" :loading="loading">
+          <a-card v-if="selectedKeys == 'shortcut'" :bordered="false" class="settings-section" :title="t('settings.shortcut_settings')">
             <ShortcutSettings v-model="settingForm.data.shortcuts" />
           </a-card>
 
-          <a-card v-show="selectedKeys == 'other'" :bordered="false" class="settings-section" :title="t('settings.other')" :loading="loading">
+          <a-card v-show="selectedKeys == 'other'" :bordered="false" class="settings-section" :title="t('settings.other')">
             <a-form :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
               <a-form-item :label="t('settings.website_domain')">
                 <a-select v-model:value="settingForm.data.website_domain" :options="websiteDomainOptions" style="width: 100%;" />
@@ -562,6 +591,7 @@ const websiteDomainOptions = [
               </a-form-item>
             </a-form>
           </a-card>
+          </template>
         </div>
       </div>
     </div>
@@ -789,6 +819,51 @@ const websiteDomainOptions = [
   overscroll-behavior: contain;
   padding-right: 4px;
   padding-bottom: 24px;
+}
+
+.settings-state {
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 48px 24px;
+  border: 1px solid var(--vv-border);
+  border-radius: var(--vv-radius-md);
+  background: var(--vv-bg-surface);
+  box-shadow: var(--vv-shadow-xs);
+  text-align: center;
+}
+
+.settings-state-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  color: var(--vv-accent);
+  background: var(--vv-accent-soft);
+}
+
+.settings-state-icon.is-error {
+  color: var(--vv-danger);
+  background: var(--vv-danger-soft);
+}
+
+.settings-state h2 {
+  margin: 0;
+  color: var(--vv-text);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.settings-state p {
+  max-width: 360px;
+  margin: -4px 0 4px;
+  color: var(--vv-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .settings-section {

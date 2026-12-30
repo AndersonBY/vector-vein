@@ -1,5 +1,5 @@
 import { useModelCatalogStore } from "@/stores/modelCatalog"
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 
 export const LLM_NODE_PROVIDER_MAP = {
   OpenAI: "OpenAI",
@@ -53,12 +53,15 @@ export async function hydrateTemplateModelField(fieldsData, provider, fieldName 
     return
   }
 
-  fieldsData.value[fieldName].options = computed(() => findProviderChildren(
+  const options = computed(() => findProviderChildren(
     vision ? store.visionModelOptions : store.generalModelOptions, provider
   ).map((item) => ({
     value: item.value,
     label: item.label,
   })))
+  watch(options, (nextOptions) => {
+    fieldsData.value[fieldName].options = nextOptions.map((item) => ({ ...item }))
+  }, { immediate: true, deep: true, flush: 'sync' })
 }
 
 export async function hydrateFlattenedModelField(fieldsData, fieldName = "llm_model") {
@@ -69,5 +72,8 @@ export async function hydrateFlattenedModelField(fieldsData, fieldName = "llm_mo
     return
   }
 
-  fieldsData.value[fieldName].options = computed(() => flattenProviderModelOptions(store.generalModelOptions))
+  const options = computed(() => flattenProviderModelOptions(store.generalModelOptions))
+  watch(options, (nextOptions) => {
+    fieldsData.value[fieldName].options = nextOptions.map((item) => ({ ...item }))
+  }, { immediate: true, deep: true, flush: 'sync' })
 }
