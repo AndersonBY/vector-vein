@@ -588,7 +588,7 @@ class TaskAgentService:
         if projected in {"COMPLETED", "FAILED", "INTERRUPTED"} and (task["status"] not in {"COMPLETED", "FAILED", "INTERRUPTED"} or projected_turn != task["current_turn_id"]):
             self.scheduler.complete_task(tid, projected_turn, projected)
 
-    def get_task(self, tid: str, *, cached: bool = False) -> dict:
+    def get_task(self, tid: str, *, cached: bool = False, include_reasoning: bool = True) -> dict:
         sync_error = self._closed.is_set()
         task = self.store.get_task(tid)
         if task is None:
@@ -610,7 +610,7 @@ class TaskAgentService:
             raise KeyError(tid)
         events = self.store.events(tid)
         ledger_path = self.task_root / "sessions-s1.db"
-        if ledger_path.is_file() and not archived and task["status"] != "PENDING":
+        if include_reasoning and ledger_path.is_file() and not archived and task["status"] != "PENDING":
             from .session_storage import open_session_store
             from vv_agent.session.store import Conflict
             try:
@@ -664,11 +664,16 @@ class TaskAgentService:
         current_task = self.store.get_task(tid)
         if current_task is None:
             raise KeyError(tid)
-        from .model_errors import enrich_failures
-        from .integrations import compact_task_view
+        from .task_view import compact_task_view
         from .runtime_settings import public_settings
         from .usage import usage_summary
-        model_rejection_only = enrich_failures(timeline, events, self.store.model_failures(tid), current_task["current_turn_id"], state.get("unconfirmedCount", 0))
+        failures = self.store.model_failures(tid)
+        has_model_failure = bool(failures) or any(event["kind"] == "model_failure" for event in events)
+        if has_model_failure:
+            from .model_errors import enrich_failures
+            model_rejection_only = enrich_failures(timeline, events, failures, current_task["current_turn_id"], state.get("unconfirmedCount", 0))
+        else:
+            model_rejection_only = False
         recovery_required = current_task["status"] in {"PROCESSING", "PENDING"} and hasattr(self.process, "execution_failed") and self.process.execution_failed(tid, current_task["current_turn_id"])
         live = self.process.live_text(tid) if hasattr(self.process, "live_text") else None
         start_pending = self._start_pending(tid)
@@ -751,7 +756,7 @@ class TaskAgentService:
         if not task:
             raise KeyError(tid)
         self.store.update_task(tid, title=clean_title)
-        from .integrations import compact_task_view
+        from .task_view import compact_task_view
         return {"task": compact_task_view(self.store.get_task(tid))}
 
     def compact_context(self, payload):
@@ -772,7 +777,7 @@ class TaskAgentService:
             return {"compaction": result}
 
     def list_tasks(self, limit: int = 20, project_id=None, offset: int = 0, search: str = "", **options) -> dict:
-        from .integrations import compact_task_view
+        from .task_view import compact_task_view
         if project_id == "":
             project_id = None
         if project_id is not None:

@@ -27,7 +27,7 @@ const props = defineProps({
   taskStatus: { type: String, default: '' },
   cycleCount: { type: Number, default: 0 },
 })
-const emit = defineEmits(['result', 'preview', 'subtask', 'layout-interaction'])
+const emit = defineEmits(['result', 'preview', 'subtask', 'history-expand', 'layout-interaction'])
 const { t, te, locale } = useI18n()
 
 const tr = (key, zh, en, params = {}) => {
@@ -57,7 +57,11 @@ const followsWithActivity = (entry, index) => {
 // marker still surfaces failures without putting old reasoning back in view.
 const historyIsExpanded = entry => historyExpanded.value.get(entry.id) ?? false
 const toggleHistory = entry => {
-  historyExpanded.value.set(entry.id, !historyIsExpanded(entry))
+  const wasExpanded = historyIsExpanded(entry)
+  const next = new Map(historyExpanded.value)
+  next.set(entry.id, !wasExpanded)
+  historyExpanded.value = next
+  if (!wasExpanded) emit('history-expand', entry)
   emit('layout-interaction')
 }
 
@@ -205,6 +209,7 @@ const copy = async entry => {
           @result="emit('result', $event)"
           @preview="emit('preview', $event)"
           @subtask="emit('subtask', $event)"
+          @history-expand="emit('history-expand', $event)"
           @layout-interaction="emit('layout-interaction')"
         />
       </template>

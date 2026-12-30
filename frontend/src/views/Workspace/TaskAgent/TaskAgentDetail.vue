@@ -46,6 +46,8 @@ let settingsGeneration = 0
 const loading = ref(true)
 const loadError = ref(false)
 const notFound = ref(false)
+const reasoningLoaded = ref(false)
+const reasoningLoading = ref(false)
 const reply = ref('')
 const busy = ref(false)
 const pendingRequest = ref(null)
@@ -114,6 +116,12 @@ onMounted(() => {
   modelCatalog.ensureLoaded?.()
 })
 const task = computed(() => detail.value?.task)
+const preserveLoadedReasoning = value => {
+  if (!reasoningLoaded.value || !Array.isArray(detail.value?.timeline) || !Array.isArray(value?.timeline)) return value
+  const incomingIds = new Set(value.timeline.map(entry => entry?.id).filter(Boolean))
+  const cachedReasoning = detail.value.timeline.filter(entry => entry?.kind === 'reasoning' && !incomingIds.has(entry.id))
+  return cachedReasoning.length ? { ...value, timeline: [...value.timeline, ...cachedReasoning] } : value
+}
 const isFavorite = computed(() => Boolean(task.value?.tid && favoriteIds.value.includes(task.value.tid)))
 const measuredTotalTokens = computed(() => {
   const u = detail.value?.token_usage
@@ -364,6 +372,7 @@ const syncRuntimeSettings = value => {
   }
 }
 const apply = async value => {
+  value = preserveLoadedReasoning(value)
   const current = detail.value?.runtime_settings
   if (current && (current.revision || 0) > (value.runtime_settings?.revision || 0)) value = { ...value, runtime_settings: current }
   detail.value = value
@@ -387,7 +396,11 @@ const loadTask = async (background = false) => {
   const taskId = route.params.taskId
   if (!background) loading.value = true
   try {
-    const response = await taskAgentAPI('get', { task_id: taskId, cached: !background })
+    const response = await taskAgentAPI('get', {
+      task_id: taskId,
+      cached: !background,
+      include_reasoning: false,
+    })
     if (current !== generation || taskId !== route.params.taskId) return
     notFound.value = response.status === 404
     if (response.status !== 200) throw new Error()
@@ -403,6 +416,22 @@ const loadTask = async (background = false) => {
       }
     }
   }
+}
+const loadReasoning = async () => {
+  const taskId = task.value?.tid
+  if (!taskId || reasoningLoading.value) return
+  reasoningLoading.value = true
+  try {
+    const response = await taskAgentAPI('get', { task_id: taskId, cached: true, include_reasoning: true })
+    if (route.params.taskId !== taskId || response.status !== 200) return
+    detail.value = response.data
+    reasoningLoaded.value = true
+  } finally {
+    reasoningLoading.value = false
+  }
+}
+const handleHistoryExpand = () => {
+  loadReasoning()
 }
 const submit = async (action, payload) => {
   if (busy.value || starting.value) return
@@ -508,6 +537,7 @@ watch(() => route.params.taskId, async taskId => {
   generation++; stopPolling()
   settingsGeneration++; settingsSaving.value = false; pendingSettings.value = null; settingsError.value = ''; settingsModelFailure.value = null
   detail.value = null; reply.value = ''; busy.value = false; pendingRequest.value = null
+  reasoningLoaded.value = false; reasoningLoading.value = false
   loadError.value = false; notFound.value = false; following.value = true; resizing.value = false
   overviewDrawerOpen.value = false; renameOpen.value = false; renameError.value = ''; activeTurnId.value = ''
   const seeded = consumeSeededTaskDetail(taskId)
@@ -628,7 +658,7 @@ onBeforeUnmount(() => {
                   <router-link v-for="base in task.config_snapshot.knowledge_bases" :key="base.kb_id" :to="{ name: 'KnowledgeBaseDetail', params: { kbId: base.kb_id } }">{{ base.name }}</router-link>
                 </a-space>
               </div>
-              <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" :task-status="task.status" :cycle-count="cycleCount" @result="readResult" @preview="previewFile" @subtask="openSubtask" @layout-interaction="following = false" />
+              <TaskAgentTimeline :key="task.tid" :entries="entries" :model-config="task.config_snapshot" :task-status="task.status" :cycle-count="cycleCount" @result="readResult" @preview="previewFile" @subtask="openSubtask" @history-expand="handleHistoryExpand" @layout-interaction="following = false" />
               <TaskAgentWorkflowRuns :runs="detail.workflow_runs" :busy="busy" :disabled="archived || syncError || Boolean(pendingRequest)" @feedback="submit('workflow_feedback', { task_id: task.tid, action_id: id(), ...$event })" />
               <TextOutput v-if="active && detail.live?.text && !entries.some(entry => entry.kind === 'assistant' && entry.turn_id === detail.live.turn_id && entry.isStreaming)" :text="detail.live.text" :show-copy="false" />
               <div v-if="showThinking && !entries.some(entry => entry.kind === 'reasoning' && entry.isStreaming)" class="task-thinking-indicator" role="status" aria-live="polite">
@@ -789,7 +819,6 @@ onBeforeUnmount(() => {
 .unconfirmed { margin-top: 12px; }
 
 .follow-up-area { flex-shrink: 0; padding: 12px 24px 18px; background: var(--vv-bg-surface); border-top: 1px solid var(--vv-border-subtle); }
-.follow-up-area[data-task-active='true'] { visibility: hidden; pointer-events: none; }
 .follow-up-inner { position: relative; width: 100%; max-width: 900px; margin: 0 auto; }
 .task-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .task-controls > span { color: var(--vv-text-secondary); font-size: 12px; }

@@ -235,13 +235,15 @@ def durable_reasoning_events(session_store, session_id: str) -> list[dict]:
     result = []
     for stored in records:
         record = stored.record
-        payload = hydrate_record_payload(stored, hydration)
-        key = (record.operation_id, record.attempt)
         if record.kind == "op_planned" and record.operation_id is not None:
+            payload = hydrate_record_payload(stored, hydration)
+            key = (record.operation_id, record.attempt)
             plans[key] = payload
             continue
         if record.kind != "op_completed" or record.operation_id is None:
             continue
+        payload = hydrate_record_payload(stored, hydration)
+        key = (record.operation_id, record.attempt)
         plan = plans.get(key)
         if not isinstance(plan, dict) or plan.get("op_kind") != "model" or plan.get("purpose") != "primary":
             continue

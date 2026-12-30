@@ -159,7 +159,13 @@ class TaskAgentAPI:
             cached = payload.get("cached", False)
             if type(cached) is not bool:
                 raise ValueError("Invalid cached flag")
-            return task_agent_service().get_task(required_id(payload.get("task_id"), "task ID"), cached=cached)
+            options = {"cached": cached}
+            if "include_reasoning" in payload:
+                include_reasoning = payload["include_reasoning"]
+                if type(include_reasoning) is not bool:
+                    raise ValueError("Invalid include_reasoning flag")
+                options["include_reasoning"] = include_reasoning
+            return task_agent_service().get_task(required_id(payload.get("task_id"), "task ID"), **options)
         return _call(operation)
 
     def send_message(self, payload):
