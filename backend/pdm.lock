@@ -5086,25 +5086,13 @@ files = [
 [[package]]
 name = "vv-llm"
 version = "0.11.0"
-extras = ["bedrock"]
-summary = ""
+extras = ["bedrock", "vertex"]
+requires_python = ">=3.11"
+summary = "Universal LLM interfaces for multi-provider chat and utilities"
 dependencies = [
-    "boto3",
-    "botocore",
-    "vv-llm==0.11.0",
-]
-files = [
-    {file = "vv_llm-0.11.0-py3-none-any.whl", hash = "sha256:0d33e8b2cc460ef020221bbbe9e4acda2bd1c3956b5857f0e9c1ce9a7e450bbd"},
-    {file = "vv_llm-0.11.0.tar.gz", hash = "sha256:437229b54ea00c7633ca36069daa9226a207325fb2055c4d30e670a324aae1d2"},
-]
-
-[[package]]
-name = "vv-llm"
-version = "0.11.0"
-extras = ["vertex"]
-summary = ""
-dependencies = [
-    "google-auth",
+    "boto3>=1.28.57",
+    "botocore>=1.31.57",
+    "google-auth>=2.35.0",
     "vv-llm==0.11.0",
 ]
 files = [

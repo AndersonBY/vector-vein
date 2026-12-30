@@ -1,0 +1,2 @@
+# Keep combined extras such as vv-llm[bedrock,vertex] readable by the release runners.
+use_uv = false
