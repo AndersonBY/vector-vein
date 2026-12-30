@@ -38,6 +38,16 @@ def test_default_catalog_covers_current_providers_and_binds_every_model() -> Non
     json.dumps(DEFAULT_SETTINGS)
 
 
+def test_chat_and_decision_capability_sets_have_stable_json_order() -> None:
+    for group in ("backends", "decision_backends"):
+        for backend in DEFAULT_SETTINGS["llm_settings"][group].values():
+            for model in backend["models"].values():
+                capabilities = model["capabilities"]
+                if capabilities is not None:
+                    for field in ("input_modalities", "output_modalities"):
+                        assert capabilities[field] == sorted(capabilities[field]), (group, model["id"], field)
+
+
 def test_upgrade_retires_builtins_preserves_custom_routing_and_refreshes_capabilities() -> None:
     data = {
         "settings_version": 2,

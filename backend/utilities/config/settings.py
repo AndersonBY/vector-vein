@@ -263,7 +263,7 @@ def _settings_cache_key(data: dict[str, Any]) -> str | None:
     except TypeError:
         return None
     digest = hashlib.sha256(payload).hexdigest()
-    return f"settings_norm_v1:{_schema_fingerprint()}:{digest}"
+    return f"settings_norm_v2:{_schema_fingerprint()}:{digest}"
 
 
 def _is_settings_normalized(data: dict[str, Any]) -> bool:
@@ -366,6 +366,14 @@ def normalize_chat_backends(data: dict[str, Any]) -> None:
 
     raw["VERSION"] = "2"
     normalized = VvLlmSettings(**raw).model_dump(mode="json")
+    # vv-llm serializes modality sets in hash order. Keep ordered preferences intact.
+    for group in ("backends", "decision_backends"):
+        for backend in normalized[group].values():
+            for model in backend["models"].values():
+                capabilities = model["capabilities"]
+                if capabilities is not None:
+                    capabilities["input_modalities"].sort()
+                    capabilities["output_modalities"].sort()
     # vv-llm also carries historical models; keep them out of application settings.
     for provider, backend in normalized["backends"].items():
         backend["models"] = {name: model for name, model in backend["models"].items() if not is_retired_model(provider, name)}
