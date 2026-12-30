@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { Delete } from '@/icons'
 import { useNodeMessagesStore } from '@/stores/nodeMessages'
-import { NodeResizer } from '@vue-flow/node-resizer'
+import { NodeResizer } from '@xyflow/vue'
 import { createTemplateData } from './CommentNode'
 
 const props = defineProps({

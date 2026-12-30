@@ -1,8 +1,8 @@
 <script setup>
-import { watch, ref } from 'vue'
+import { watch, ref, computed } from 'vue'
 import { Delete, Copy, CheckOne, CloseOne, Help, BookOpen, LinkInterrupt, LinkFour, Edit } from '@/icons'
 import { useI18n } from 'vue-i18n'
-import { useVueFlow } from '@vue-flow/core'
+import { useVueFlow } from '@xyflow/vue'
 import { useNodeMessagesStore } from '@/stores/nodeMessages'
 import QuestionPopover from '@/components/QuestionPopover.vue'
 import BaseField from '@/components/nodes/BaseField.vue'
@@ -81,8 +81,15 @@ if (props.documentPath) {
   }
 }
 
-const { findNode } = useVueFlow()
-const node = findNode(props.nodeId)
+const { getNode } = useVueFlow()
+const node = computed(() => getNode(props.nodeId) || {
+  id: props.nodeId,
+  data: props.data,
+  ignored: false,
+  shadow: false,
+})
+
+const helpPopoverOpen = ref(false)
 
 const useNodeMessages = useNodeMessagesStore()
 
@@ -92,6 +99,16 @@ const pushMessage = (action, data) => {
     data,
     nodeId: props.nodeId,
   })
+}
+
+const stopToolbarEvent = (event) => {
+  event.stopPropagation()
+}
+
+const openDocument = (event) => {
+  event.preventDefault()
+  event.stopPropagation()
+  documentModalOpen.value = true
 }
 
 const { t } = useI18n()
@@ -177,59 +194,49 @@ const collapseChanged = (data) => {
 </script>
 
 <template>
-  <div class="node-wrapper">
-    <a-flex justify="space-between" align="center" class="hover-buttons">
-      <a-flex gap="small" align="center">
-        <QuestionPopover :size="18"
+  <div class="node-wrapper" :class="{ 'toolbar-pinned': helpPopoverOpen }">
+    <div class="hover-buttons nodrag nopan">
+      <div class="node-toolbar-content" @pointerdown="stopToolbarEvent" @mousedown="stopToolbarEvent"
+        @touchstart="stopToolbarEvent">
+        <span class="node-toolbar-question">
+          <QuestionPopover v-model:open="helpPopoverOpen" :size="18"
           :contents="[description, { type: 'link', text: t('components.nodes.baseNode.document_link'), url: `${websiteBase}${props.documentPath}` }]"
           v-if="props.documentPath.length > 0" class="hint-popover" />
-        <a-tooltip :title="t('components.nodes.baseNode.view_node_help_document')">
-          <a-button type="text" size="large" @click="documentModalOpen = true">
-            <template #icon>
-              <BookOpen fill="#28c5e5" />
-            </template>
-          </a-button>
-          <DocumentModal v-model:open="documentModalOpen" :slug="documentSlug" :nodeType="documentNodeType"
-            :title="title" />
-        </a-tooltip>
-      </a-flex>
-      <a-flex gap="small" align="center">
-        <a-tooltip>
-          <template #title>
-            <a-flex gap="small" align="center">
-              <template v-if="!node.ignored">
-                {{ t('components.nodes.baseNode.ignore_node') }}
-                <QuestionPopover :size="18" :contents="[t('components.nodes.baseNode.ignore_node_tip')]" />
-              </template>
-              <template v-else>
-                {{ t('components.nodes.baseNode.remove_ignore') }}
-              </template>
-            </a-flex>
-          </template>
-          <a-button type="text" size="large" @click="pushMessage('ignore', !node.ignored)">
-            <template #icon>
-              <LinkInterrupt v-if="!node.ignored" fill="#28c5e5" />
-              <LinkFour v-else fill="#28c5e5" />
-            </template>
-          </a-button>
-        </a-tooltip>
-        <a-tooltip color="blue" :title="t('components.nodes.baseNode.clone_node')">
-          <a-button type="text" size="large" @click="pushMessage('clone')">
-            <template #icon>
-              <Copy fill="#28c5e5" />
-            </template>
-          </a-button>
-        </a-tooltip>
-        <a-tooltip color="red" :title="t('components.nodes.baseNode.delete_node')">
-          <a-button type="text" size="large" @click="pushMessage('delete')">
-            <template #icon>
-              <Delete fill="#28c5e5" />
-            </template>
-          </a-button>
-        </a-tooltip>
-      </a-flex>
-    </a-flex>
-    <div class="node" :style="style" :class="{ 'shadow-node': node.shadow, 'ignored-node': node.ignored }">
+        </span>
+        <button v-if="props.documentPath.length > 0" type="button" class="node-toolbar-button"
+          :aria-label="t('components.nodes.baseNode.view_node_help_document')"
+          :data-tooltip="t('components.nodes.baseNode.view_node_help_document')"
+          @pointerdown="stopToolbarEvent" @mousedown="stopToolbarEvent" @click="openDocument">
+          <BookOpen fill="#28c5e5" />
+        </button>
+        <button type="button" class="node-toolbar-button"
+          :aria-label="node.ignored ? t('components.nodes.baseNode.remove_ignore') : t('components.nodes.baseNode.ignore_node')"
+          :data-tooltip="node.ignored ? t('components.nodes.baseNode.remove_ignore') : t('components.nodes.baseNode.ignore_node')"
+          @pointerdown.stop="stopToolbarEvent" @click.stop="pushMessage('ignore', !node.ignored)">
+          <LinkInterrupt v-if="!node.ignored" fill="#28c5e5" />
+          <LinkFour v-else fill="#28c5e5" />
+        </button>
+        <button type="button" class="node-toolbar-button"
+          :aria-label="t('components.nodes.baseNode.clone_node')"
+          :data-tooltip="t('components.nodes.baseNode.clone_node')"
+          @pointerdown.stop="stopToolbarEvent" @click.stop="pushMessage('clone')">
+          <Copy fill="#28c5e5" />
+        </button>
+        <button type="button" class="node-toolbar-button"
+          :aria-label="t('components.nodes.baseNode.delete_node')"
+          :data-tooltip="t('components.nodes.baseNode.delete_node')"
+          @pointerdown.stop="stopToolbarEvent" @click.stop="pushMessage('delete')">
+          <Delete fill="#28c5e5" />
+        </button>
+      </div>
+    </div>
+    <DocumentModal v-if="props.documentPath.length > 0" v-model:open="documentModalOpen" :slug="documentSlug"
+      :nodeType="documentNodeType" :title="title" />
+    <div
+      class="node"
+      :style="style"
+      :class="{ 'shadow-node': node.shadow, 'ignored-node': node.ignored }"
+    >
       <a-flex v-if="node.shadow" align="center" justify="center" vertical class="shadow-node-overlay">
         <div class="confirm-shadow-node-container shadow-node-action-area" @click="pushMessage('confirmShadowNode')">
           <CheckOne theme="filled" size="48" fill="#52c41a" class="check-icon" />
@@ -338,6 +345,22 @@ const collapseChanged = (data) => {
   position: relative;
 }
 
+/* @xyflow/vue's theme styles the node host as a complete card. These nodes
+   already own their surface and selection ring, so the host must stay a
+   transparent, zero-padding layout shell. */
+.vue-flow .vue-flow__node {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.vue-flow .vue-flow__node.selected {
+  border: 0;
+  box-shadow: none;
+}
+
 .node {
   box-shadow: 0 0 0 1px #28c5e5;
   border: 1px solid #28c5e5;
@@ -390,6 +413,23 @@ const collapseChanged = (data) => {
   padding-top: 20px;
   border-top-left-radius: 10px;
   border-top-right-radius: 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.node .title {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.node .ant-typography-edit-content,
+.node .ant-typography-edit-content .ant-input {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .node .title-container .hint-popover {
@@ -516,22 +556,88 @@ const collapseChanged = (data) => {
 }
 
 .hover-buttons {
-  width: 100%;
   position: absolute;
-  top: 0;
   left: 50%;
-  transform: translateX(-50%) translateY(-100%);
-  display: flex;
-  gap: 10px;
+  bottom: 100%;
+  z-index: 2;
+  padding-bottom: 8px;
+  transform: translateX(-50%);
   opacity: 0;
-  transition: opacity 0.3s ease, transform 0.3s ease;
-  z-index: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }
 
-.node-wrapper:hover .hover-buttons {
+.node-wrapper:hover .hover-buttons,
+.node-wrapper.toolbar-pinned .hover-buttons {
   opacity: 1;
-  transform: translateX(-50%) translateY(-120%);
-  z-index: 2;
+  pointer-events: auto;
+}
+
+.node-toolbar-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid rgba(40, 197, 229, 0.45);
+  border-radius: 9px;
+  background: var(--component-background);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.node-toolbar-button {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.node-toolbar-button:hover {
+  background: rgba(40, 197, 229, 0.12);
+}
+
+/* Keep action labels inside the toolbar DOM. A body-level tooltip can outlive
+   a hover trigger that is temporarily outside the pointer corridor. */
+.node-toolbar-button::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #1f1f1f;
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.node-toolbar-button:hover::after,
+.node-toolbar-button:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+
+.node-toolbar-question {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
 }
 
 .title-edit-button {

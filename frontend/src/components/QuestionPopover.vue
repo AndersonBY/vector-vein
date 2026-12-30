@@ -23,12 +23,13 @@ const props = defineProps({
     default: 14,
   },
 })
+const open = defineModel('open', { default: false })
 const overlayClassName = ref(['question-popover'])
 if (props.fixedWidth) overlayClassName.value.push('question-popover-fixed-width')
 </script>
 
 <template>
-  <a-popover :overlayClassName="(overlayClassName).join(' ')">
+  <a-popover v-model:open="open" :overlayClassName="(overlayClassName).join(' ')">
     <template #content>
       <template v-for="content in props.contents" :key="content">
         <a-typography-paragraph v-if="typeof content == 'string'">

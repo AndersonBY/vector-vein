@@ -1,10 +1,9 @@
 <script setup>
-import { ref, onMounted, onUpdated, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DownPicture, MindMapping } from '@/icons'
-import { Transformer } from 'markmap-lib/no-plugins'
-import { pluginFrontmatter } from 'markmap-lib/plugins'
-import { Markmap, loadCSS, loadJS } from 'markmap-view'
+import { parse } from '@markmap/parse'
+import { Markmap } from '@markmap/view'
 import { saveAs } from 'file-saver'
 import { Topic, RootTopic, Workbook } from '@makerbi/xmind-generator'
 
@@ -22,14 +21,11 @@ const svgRef = ref()
 const content = ref(props.content)
 const rootRef = ref()
 let mm
-const transformer = new Transformer([pluginFrontmatter])
 const update = () => {
-  const { root, features } = transformer.transform(content.value)
-  const { styles, scripts } = transformer.getUsedAssets(features)
-  if (styles) loadCSS(styles);
-  if (scripts) loadJS(scripts, { getMarkmap: () => window.markmap })
+  if (!mm) return
+  const { root } = parse(content.value)
   rootRef.value = root
-  mm.setData(root)
+  mm.setTree(root)
   mm.fit()
 }
 
@@ -37,9 +33,13 @@ onMounted(() => {
   mm = Markmap.create(svgRef.value)
   update()
 })
-onUpdated(update)
-watch(() => props.content, () => {
-  content.value = props.content
+onBeforeUnmount(() => {
+  mm?.destroy()
+  mm = undefined
+})
+watch(() => props.content, (value) => {
+  content.value = value
+  update()
 })
 
 const downloadMindmap = () => {
@@ -55,16 +55,27 @@ const decodeHTMLEntities = (text) => {
   return textarea.getHTML()
 }
 
+const inlineContentToText = (inlineContent) => {
+  if (typeof inlineContent === 'string') return inlineContent
+  if (!Array.isArray(inlineContent)) return ''
+  return inlineContent.map((inline) => {
+    if (inline.type === 'break') return '\n'
+    if (inline.type === 'image') return inline.alt || ''
+    if (inline.children) return inlineContentToText(inline.children)
+    return inline.value || ''
+  }).join('')
+}
+
 const exportToXmind = async () => {
   const rootNode = rootRef.value
   const buildTopic = (node) => {
-    const topic = Topic(decodeHTMLEntities(node.content))
+    const topic = Topic(decodeHTMLEntities(inlineContentToText(node.content)))
     if (node.children && node.children.length > 0) {
       topic.children(node.children.map(child => buildTopic(child)))
     }
     return topic
   }
-  const rootTopic = RootTopic(decodeHTMLEntities(rootNode.content)).children(rootNode.children.map(child => buildTopic(child)))
+  const rootTopic = RootTopic(decodeHTMLEntities(inlineContentToText(rootNode.content))).children(rootNode.children.map(child => buildTopic(child)))
   const workbook = Workbook(rootTopic)
 
   const arrayBuffer = await workbook.archive()

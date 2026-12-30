@@ -135,9 +135,8 @@ test('real preview component creates separate VueFlow stores and renders a safe 
     }
     assert.notEqual(controllers[0].canvasStyle.value['--preview-background'], controllers[1].canvasStyle.value['--preview-background'])
     assert.notEqual(controllers[0].canvasStyle.value['--preview-edge'], controllers[1].canvasStyle.value['--preview-edge'])
-    const { useVueFlow } = await server.ssrLoadModule('@vue-flow/core')
-    const first = useVueFlow(controllers[0].flowId)
-    const second = useVueFlow(controllers[1].flowId)
+    const first = controllers[0].flow
+    const second = controllers[1].flow
     assert.notEqual(first, second)
     assert.equal(first.id, controllers[0].flowId)
     assert.equal(second.id, controllers[1].flowId)
@@ -152,9 +151,7 @@ test('real preview component creates separate VueFlow stores and renders a safe 
     assert.ok(!source.includes('var(--component-background)'))
     assert.ok(!source.includes('var(--site-light-text-color)'))
     const otherViewport = { ...second.viewport.value }
-    first.viewport.value = { x: 123, y: 456, zoom: 0.5 }
+    first.setViewport({ x: 123, y: 456, zoom: 0.5 })
     assert.deepEqual(second.viewport.value, otherViewport)
-    first.$destroy()
-    second.$destroy()
   } finally { await server.close() }
 })

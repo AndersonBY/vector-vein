@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { ref, reactive, computed, watch, nextTick, effectScope, createRenderer, h } from 'vue'
 import { parse, compileScript } from 'vue/compiler-sfc'
-import { useVueFlow } from '@vue-flow/core'
+import { setupVueFlow, storeToRefs, useVueFlowStore } from '@xyflow/vue'
 import { createWorkflowHistory, workflowSnapshot, isHistoryTextTarget } from '../src/utils/workflowHistory.js'
 
 const condition = fields => fields.input.value === 'yes'
@@ -95,9 +95,6 @@ test('editor history wiring groups an entire drag, captures connected deletion a
   assert.match(source, /activeTab\.value !== 'canvas'/)
   assert.match(source, /clearTimeout\(initialSnapshotTimeout\)/)
   const block = source.slice(source.indexOf('const history = createWorkflowHistory'), source.indexOf('onConnect((params)'))
-  const flow = useVueFlow('history-regression')
-  const { nodes, edges, findNode } = flow
-  flow.setElements([node(), node('b'), edge])
   const elements = ref([])
   const wrapperSource = await readFile(new URL('../src/components/nodes/tools/ProgrammingFunction.vue', import.meta.url), 'utf8')
   assert.match(wrapperSource, /const fieldsData = ref\(props.data.template\)/)
@@ -119,12 +116,27 @@ test('editor history wiring groups an entire drag, captures connected deletion a
     insert: noop, remove: noop, setText: noop, setElementText: noop, patchProp: noop,
     parentNode: () => null, nextSibling: () => null,
   })
+  let flow
+  let flowRefs
+  const flowHost = renderer.createApp({
+    setup() {
+      flow = setupVueFlow({ id: 'history-regression' })
+      flowRefs = storeToRefs(useVueFlowStore())
+      return () => null
+    },
+  })
+  flowHost.mount({})
+  const { nodes, edges } = flowRefs
+  const findNode = flow.getNode
+  flow.setNodes([node(), node('b')])
+  flow.setEdges([edge])
   const mountedNodes = renderer.createApp({ render: () => h('div', nodes.value.map(item => h(NodeWrapper, {
     key: item.id, id: item.id, data: item.data,
   }))) })
   mountedNodes.mount({})
   const stopModel = watch(elements, value => {
-    flow.setElements(value)
+    flow.setNodes(value.filter(item => !('source' in item && 'target' in item)))
+    flow.setEdges(value.filter(item => 'source' in item && 'target' in item))
   }, { flush: 'sync' })
   const editor = new Function('ref', 'computed', 'watch', 'nextTick', 'createWorkflowHistory', 'workflowSnapshot',
     'nodes', 'edges', 'elements', 'findNode', `${block}\nreturn { undo, redo, canUndo, canRedo, onHistoryDragStart, onHistoryDragStop,
@@ -164,6 +176,7 @@ test('editor history wiring groups an entire drag, captures connected deletion a
     assert.equal(nodes.value.length, 2)
     assert.equal(edges.value.length, 1)
     nodes.value[0].data.template.input.value = 'no'
+    flow.setNodes([...nodes.value])
     assert.equal(editor.canRedo.value, false)
     editor.undo(); await settle()
     assert.equal(nodes.value[0].data.template.input.condition(nodes.value[0].data.template), true)
@@ -185,5 +198,5 @@ test('editor history wiring groups an entire drag, captures connected deletion a
     editor.redo(); await settle()
     assert.equal(nodes.value[0].ignored, true)
     assert.equal(edges.value[0].ignored, undefined)
-  } finally { editor.dispose(); stopModel(); mountedNodes.unmount(); flow.$destroy() }
+  } finally { editor.dispose(); stopModel(); mountedNodes.unmount(); flowHost.unmount() }
 })

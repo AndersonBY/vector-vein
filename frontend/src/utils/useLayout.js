@@ -1,5 +1,5 @@
 import * as dagre from '@dagrejs/dagre'
-import { Position, useVueFlow } from '@vue-flow/core'
+import { Position, useVueFlow } from '@xyflow/vue'
 import { ref } from 'vue'
 
 /**
@@ -7,7 +7,7 @@ import { ref } from 'vue'
  * It uses the `dagre` library to calculate the layout of the nodes and edges.
  */
 export function useLayout() {
-  const { findNode } = useVueFlow()
+  const { getInternalNode } = useVueFlow()
 
   const graph = ref(new dagre.graphlib.Graph())
 
@@ -27,9 +27,11 @@ export function useLayout() {
     previousDirection.value = direction
 
     for (const node of nodes) {
-      // if you need width+height of nodes for your layout, you can use the dimensions property of the internal node (`GraphNode` type)
-      const graphNode = findNode(node.id)
-      dagreGraph.setNode(node.id, { width: (graphNode.dimensions.width || 250) + 100, height: (graphNode.dimensions.height || 150) + 60 })
+      // Measurements are only available on the internal node after the canvas has rendered it.
+      const graphNode = getInternalNode(node.id)
+      const width = graphNode?.measured?.width || 250
+      const height = graphNode?.measured?.height || 150
+      dagreGraph.setNode(node.id, { width: width + 100, height: height + 60 })
     }
 
     for (const edge of edges) {

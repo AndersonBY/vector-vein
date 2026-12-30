@@ -7,10 +7,10 @@ import { v4 as uuidv4 } from 'uuid'
 import { message } from 'ant-design-vue'
 import { Left, Caution, Save, Code, Bug, LayoutFive, MenuFoldOne, MenuUnfoldOne, ConnectionPoint, Connection, Robot, Undo, Redo } from '@/icons'
 import { cloneDeep } from 'lodash-es'
-import { VueFlow, useVueFlow } from '@vue-flow/core'
-import { MiniMap } from '@vue-flow/minimap'
-import { Background } from '@vue-flow/background'
-import { Controls } from '@vue-flow/controls'
+import { VueFlow, setupVueFlow, storeToRefs as flowStoreToRefs, useVueFlowStore } from '@xyflow/vue'
+import { MiniMap } from '@xyflow/vue'
+import { Background } from '@xyflow/vue'
+import { Controls } from '@xyflow/vue'
 import { useRoute, useRouter } from "vue-router"
 import { storeToRefs } from 'pinia'
 import { useUserDatabasesStore } from "@/stores/userDatabase"
@@ -35,10 +35,8 @@ import { useLayout } from '@/utils/useLayout'
 import { createWorkflowHistory, workflowSnapshot, isHistoryTextTarget } from '@/utils/workflowHistory'
 import { workflowAPI, workflowTemplateAPI, workflowRunRecordAPI } from "@/api/workflow"
 import { relationalDatabaseAPI } from "@/api/database"
-import '@vue-flow/core/dist/style.css'
-import '@vue-flow/core/dist/theme-default.css'
-import '@vue-flow/minimap/dist/style.css'
-import '@vue-flow/controls/dist/style.css'
+import '@xyflow/vue/dist/style.css'
+import '@xyflow/vue/dist/xy-theme.css'
 
 const { t, te } = useI18n()
 const loading = ref(true)
@@ -78,7 +76,7 @@ const userWorkflowsStore = useUserWorkflowsStore()
 const userSettingsStore = useUserSettingsStore()
 const { vueFlowStyleSettings, theme } = storeToRefs(userSettingsStore)
 const useNodeMessages = useNodeMessagesStore()
-const { nodeMessagesCount, nodeMessages } = storeToRefs(useNodeMessages)
+const { nodeMessages } = storeToRefs(useNodeMessages)
 
 const componentTheme = computed(() => theme.value == 'default' ? 'light' : 'dark')
 const NODE_RECENT_STORAGE_KEY = 'workflow-editor:recent-node-types'
@@ -97,18 +95,78 @@ const selectedNodeTag = ref('all')
 const recentNodeTypes = ref(getStoredRecentNodes())
 
 const savedWorkflowHash = ref('')
-const hasher = new ObjectHasher(['data.viewport', 'data.related_workflows'])
+const hasher = new ObjectHasher(['viewport'])
 const currentWorkflow = ref({})
-const elements = ref([])
+const flow = setupVueFlow()
+
+// XYFlow 2 requires every user node to have a valid position. Workflows
+// created before the XYFlow migration do not persist one, so normalize that
+// legacy shape once at the API boundary instead of letting Vue Flow discard
+// the nodes as invalid.
+const normalizeWorkflowNodes = (workflowNodes) => {
+  if (!Array.isArray(workflowNodes)) {
+    throw new TypeError('Workflow nodes must be an array')
+  }
+  return workflowNodes.map((node, index) => {
+    if (!node || typeof node !== 'object') {
+      throw new TypeError(`Workflow node at index ${index} must be an object`)
+    }
+  const position = node.position
+  if (position && Number.isFinite(position.x) && Number.isFinite(position.y)) {
+    return node
+  }
+  const column = index % 4
+  const row = Math.floor(index / 4)
+  return {
+    ...node,
+    position: {
+      x: 120 + column * 360,
+      y: 120 + row * 280,
+    },
+  }
+  })
+}
+
+// Keep the editor's persisted graph in one controlled state. Binding the
+// Vue Flow store arrays back to the same store through v-model creates a
+// synchronous store/model feedback loop in @xyflow/vue.
+const nodes = ref([])
+const edges = ref([])
+// Vue Flow emits its initial empty model while the editor is mounting. Keep
+// that bootstrap event from replacing the workflow loaded from the API.
+const graphHydrated = ref(false)
+const { vueFlowRef } = flowStoreToRefs(useVueFlowStore())
+const flowNodes = computed({
+  get: () => nodes.value,
+  set: (nextNodes) => {
+    if (!graphHydrated.value && nextNodes.length === 0) return
+    nodes.value = nextNodes
+  },
+})
+const flowEdges = computed({
+  get: () => edges.value,
+  set: (nextEdges) => {
+    if (!graphHydrated.value && nextEdges.length === 0) return
+    edges.value = nextEdges
+  },
+})
+const elements = computed({
+  get: () => [...nodes.value, ...edges.value],
+  set: (value) => {
+    nodes.value = value.filter(element => !('source' in element && 'target' in element))
+    edges.value = value.filter(element => 'source' in element && 'target' in element)
+  },
+})
 const diagnosisRecord = ref(userWorkflowsStore.diagnosisRecord)
 const diagnosisRecordId = ref(router.currentRoute.value.query.rid)
 
 const onVueFlowStyleSettingsSave = () => {
-  edges.value.forEach((edge) => {
-    edge.type = vueFlowStyleSettings.value.edge.type
-    edge.animated = vueFlowStyleSettings.value.edge.animated
-    edge.style = vueFlowStyleSettings.value.edge.style
-  })
+  edges.value = edges.value.map((edge) => ({
+    ...edge,
+    type: vueFlowStyleSettings.value.edge.type,
+    animated: vueFlowStyleSettings.value.edge.animated,
+    style: { ...vueFlowStyleSettings.value.edge.style },
+  }))
   userSettingsStore.setVueFlowStyleSettings(vueFlowStyleSettings.value)
 }
 
@@ -188,6 +246,7 @@ onMounted(async () => {
     currentWorkflow.value.data = diagnosisRecord.value.data
     errorNodes = (diagnosisRecord.value.data?.error_tasks ?? []).map(task => task.node_id)
   }
+  currentWorkflow.value.data.nodes = normalizeWorkflowNodes(currentWorkflow.value.data.nodes)
   currentWorkflow.value.data.nodes.forEach((node) => {
     if (diagnosisRecord.value) {
       node.data.debug = {
@@ -241,41 +300,57 @@ onMounted(async () => {
     node.data.template = sortedTemplate
   })
   currentWorkflow.value.tags = currentWorkflow.value.tags.map(tag => tag.tid)
-  loading.value = false
 
-  nextTick(() => {
+  nextTick(async () => {
     if (historyDisposed) return
+    await nextTick()
     if (currentWorkflow.value.data.nodes.length == 0) {
       addNodeToCanvas('ButtonTrigger', { x: 100, y: 100 })
     }
     elements.value = [...currentWorkflow.value.data.nodes, ...currentWorkflow.value.data.edges]
+    flow.setNodes(nodes.value)
+    flow.setEdges(edges.value)
     if (currentWorkflow.value.data.viewport) {
       setViewport(currentWorkflow.value.data.viewport)
     }
+    // Let Vue Flow consume the controlled model before accepting its update
+    // events. Its initial empty store must not replace the loaded graph.
+    await nextTick()
+    await nextTick()
+    graphHydrated.value = true
     initialSnapshotTimeout = setTimeout(() => {
-      // 刚给 elements.value 赋值，在 getWorkflowHash 里 getCleanWorkflowData 里的 toObject 还没拿到值，所以需要再等待一下
+      // 让初始节点状态完成一次响应式提交后再建立历史基线。
       savedWorkflowHash.value = getWorkflowHash(currentWorkflow.value)
       history.reset(workflowSnapshot(nodes.value, edges.value))
       historyReady = true
       historyVersion.value++
+      loading.value = false
     }, 300)
   })
 })
 
+const stripFlowSelection = (item) => {
+  const cleanItem = cloneDeep(item)
+  delete cleanItem.selected
+  delete cleanItem.measured
+  delete cleanItem.resizing
+  delete cleanItem.dragging
+  return cleanItem
+}
+
 function getCleanWorkflowData(noShadow = true, noIgnored = false) {
-  const { nodes, edges, viewport } = toObject()
   return {
-    nodes: nodes.filter((node) => {
+    nodes: nodes.value.filter((node) => {
       if (noShadow && node.shadow) return false;
       if (noIgnored && node.ignored) return false;
       return true;
-    }),
-    edges: edges.filter((edge) => {
+    }).map(stripFlowSelection),
+    edges: edges.value.filter((edge) => {
       if (noShadow && edge.shadow) return false;
       if (noIgnored && edge.ignored) return false;
       return true;
-    }),
-    viewport,
+    }).map(stripFlowSelection),
+    viewport: viewport.value,
   }
 }
 
@@ -320,6 +395,10 @@ const getWorkflowHash = (workflowObject) => {
   const uiDesign = deepCopy(workflowObject).data.ui || {}
   const workflowData = getCleanWorkflowData()
   const workflow = {
+    title: workflowObject.title,
+    brief: workflowObject.brief,
+    tags: workflowObject.tags,
+    images: workflowObject.images || [],
     ...workflowData,
     ui: uiDesign,
   }
@@ -329,6 +408,7 @@ const getWorkflowHash = (workflowObject) => {
 const saving = ref(false)
 const saveWorkflow = async () => {
   saving.value = true
+  let persisted = false
   const uiDesign = currentWorkflow.value.data.ui || {}
   const workflowData = getCleanWorkflowData()
   currentWorkflow.value.data = {
@@ -342,6 +422,7 @@ const saveWorkflow = async () => {
       ...currentWorkflow.value,
     })
     if (response.status == 200) {
+      persisted = true
       message.success({
         content: () => t('workspace.workflowSpace.save_success'),
         style: {
@@ -355,7 +436,7 @@ const saveWorkflow = async () => {
     } else {
       message.error(t('workspace.workflowSpace.save_failed'))
     }
-    if (workflowOrTemplate == 'workflow') {
+    if (persisted && workflowOrTemplate == 'workflow') {
       userWorkflowsStore.updateUserWorkflow(currentWorkflow.value)
     }
   } catch (error) {
@@ -363,52 +444,58 @@ const saveWorkflow = async () => {
     message.error(t('workspace.workflowSpace.save_failed'))
   }
   saving.value = false
-  return checkResult
+  return persisted && checkResult
 }
 
 const routerBack = async () => {
   if (workflowOrTemplate == 'workflow') {
-    await router.push({ name: 'WorkflowUse', params: { workflowId: workflowId.value } })
-  } else {
-    await router.push({ name: 'WorkflowTemplate', params: { workflowTemplateId: workflowId.value } })
+    await router.replace({ name: 'WorkflowUse', params: { workflowId: workflowId.value } })
+    return
   }
+  await router.replace({ name: 'WorkflowTemplate', params: { workflowTemplateId: workflowId.value } })
 }
 
 const exitModalOpen = ref(false)
 const saveAndExit = async () => {
-  await saveWorkflow()
-  await routerBack()
+  if (await saveWorkflow()) await routerBack()
 }
 const exitNoSave = async () => {
   await routerBack()
 }
-const exitConfirm = () => {
+const exitConfirm = async () => {
   if (!!diagnosisRecordId.value) {
-    routerBack()
+    await routerBack()
+    return
   }
-  if (savedWorkflowHash.value != getWorkflowHash(currentWorkflow.value)) {
+  const currentHash = getWorkflowHash(currentWorkflow.value)
+  if (savedWorkflowHash.value != currentHash) {
     exitModalOpen.value = true
   } else {
-    routerBack()
+    await routerBack()
   }
 }
 
 const {
-  removeNodes,
-  addNodes,
-  addEdges,
-  removeEdges,
-  updateEdge,
   onConnect,
-  toObject,
-  findNode,
+  getNode,
+  getInternalNode,
   fitView,
   setViewport,
-  vueFlowRef,
   viewport,
-  edges,
-  nodes,
-} = useVueFlow()
+} = flow
+const findNode = (nodeId) => nodes.value.find(node => node.id === nodeId) || getNode(nodeId)
+const replaceNode = (nodeId, updater) => {
+  let replaced = false
+  nodes.value = nodes.value.map((node) => {
+    if (node.id !== nodeId) return node
+    replaced = true
+    return updater(node)
+  })
+  return replaced
+}
+const replaceEdges = (updater) => {
+  edges.value = edges.value.map(updater)
+}
 
 const history = createWorkflowHistory(50)
 const historyVersion = ref(0)
@@ -508,11 +595,11 @@ onConnect((params) => {
     params.class = 'ignored-edge'
   }
 
-  addEdges([params])
+  edges.value = [...edges.value, params]
 })
 const onEdgeUpdate = ({ edge, connection }) => {
   flushHistory()
-  updateEdge(edge, connection)
+  edges.value = edges.value.map(item => item.id === edge.id ? { ...item, ...connection } : item)
 }
 
 const onEdgeClick = ({ edge, event }) => {
@@ -545,63 +632,72 @@ const nodeEvents = {
         }
         return false
       })
-      removeEdges(edgesToRemove)
+      const removedEdgeIds = new Set(edgesToRemove.map(edge => edge.id))
+      edges.value = edges.value.filter(edge => !removedEdgeIds.has(edge.id))
     } else if (data.event == 'editField') {
       const { oldFieldName, newFieldName } = data
-      const node = findNode(nodeId)
+      const handleBounds = getInternalNode(nodeId)?.internals.handleBounds
       // handleBounds 得手动修改一下才行
-      node.handleBounds.source.forEach((handle) => {
+      handleBounds?.source?.forEach((handle) => {
         if (handle.id === oldFieldName) {
           handle.id = newFieldName
         }
       })
-      node.handleBounds.target.forEach((handle) => {
+      handleBounds?.target?.forEach((handle) => {
         if (handle.id === oldFieldName) {
           handle.id = newFieldName
         }
       })
-      edges.value.forEach((edge) => {
-        if (edge.source === nodeId && edge.sourceHandle === oldFieldName) {
-          edge.sourceHandle = newFieldName
-        }
-        if (edge.target === nodeId && edge.targetHandle === oldFieldName) {
-          edge.targetHandle = newFieldName
-        }
-      })
+      edges.value = edges.value.map((edge) => ({
+        ...edge,
+        ...(edge.source === nodeId && edge.sourceHandle === oldFieldName ? { sourceHandle: newFieldName } : {}),
+        ...(edge.target === nodeId && edge.targetHandle === oldFieldName ? { targetHandle: newFieldName } : {}),
+      }))
     }
   },
   delete: (data, nodeId) => {
     flushHistory()
-    removeNodes([nodeId])
+    const connectedEdgeIds = new Set(edges.value
+      .filter(edge => edge.source === nodeId || edge.target === nodeId)
+      .map(edge => edge.id))
+    nodes.value = nodes.value.filter(node => node.id !== nodeId)
+    edges.value = edges.value.filter(edge => !connectedEdgeIds.has(edge.id))
   },
   clone: (data, nodeId) => {
     flushHistory()
     const node = findNode(nodeId)
-    node.selected = false
-    const newNode = cloneDeep(workflowSnapshot([node], []).nodes[0])
+    if (!node) throw new Error(`Cannot clone missing workflow node: ${nodeId}`)
+    const newNode = cloneDeep(workflowSnapshot([{ ...node, selected: false }], []).nodes[0])
     newNode.id = uuidv4()
     newNode.selected = true
     newNode.position.x += 50
     newNode.position.y -= 50
-    addNodes([newNode])
+    nodes.value = [
+      ...nodes.value.map((item) => item.id === nodeId ? { ...item, selected: false } : item),
+      newNode,
+    ]
   },
   titleChange: (newTitle, nodeId) => {
-    const node = findNode(nodeId)
-    if (!node.data) {
-      node.data = {}
-    }
-    node.data.title = newTitle
+    const replaced = replaceNode(nodeId, (node) => ({
+      ...node,
+      data: {
+        ...(node.data || {}),
+        title: newTitle,
+      },
+    }))
+    if (!replaced) throw new Error(`Cannot rename missing workflow node: ${nodeId}`)
   },
   ignore: (ignored, nodeId) => {
     flushHistory()
     const node = findNode(nodeId)
+    if (!node) throw new Error(`Cannot update missing workflow node: ${nodeId}`)
 
     // 检查是否可以忽略该节点，主要判断 target 类端口在该节点恢复后不能有多个连线
     const resumable = { pass: true, errors: new Set() }
+    const conflictEdgeIds = new Set()
     if (!ignored) {
       edges.value.forEach(edge => {
         if (edge.source === nodeId || edge.target === nodeId) {
-          // 首先检查该 edge 的 target 端口是否存在除了该 edge 之外的连线
           // 检查该 edge 的 target 端口是否存在除了该 edge 之外的连线
           const hasOtherConnections = edges.value.some(e => {
             return !e.ignored && e.target === edge.target && e.targetHandle === edge.targetHandle
@@ -610,16 +706,7 @@ const nodeEvents = {
           if (hasOtherConnections) {
             resumable.pass = false
             resumable.errors.add('has_other_connections')
-            const originalStyle = edge.originalStyle || edge.style
-            edge.originalStyle = originalStyle
-            edge.style = {
-              stroke: '#f5222d',
-              strokeWidth: 8,
-            }
-            setTimeout(() => {
-              edge.style = originalStyle
-              delete edge.originalStyle
-            }, 3000)
+            conflictEdgeIds.add(edge.id)
             return
           }
         }
@@ -627,6 +714,22 @@ const nodeEvents = {
     }
 
     if (!resumable.pass) {
+      edges.value = edges.value.map((edge) => {
+        if (!conflictEdgeIds.has(edge.id)) return edge
+        return {
+          ...edge,
+          originalStyle: edge.originalStyle || edge.style,
+          style: { stroke: '#f5222d', strokeWidth: 8 },
+        }
+      })
+      setTimeout(() => {
+        edges.value = edges.value.map((edge) => {
+          if (!conflictEdgeIds.has(edge.id)) return edge
+          const restored = { ...edge, style: edge.originalStyle || edge.style }
+          delete restored.originalStyle
+          return restored
+        })
+      }, 3000)
       resumable.errors.forEach(error => {
         if (error == 'has_other_connections') {
           message.error(t('workspace.workflowEditor.resume_node_but_edge_already_connected_message'))
@@ -636,31 +739,41 @@ const nodeEvents = {
     }
 
     // 需要把所有连线都调整 ignore 状态
-    edges.value.forEach(edge => {
-      if (edge.source === nodeId || edge.target === nodeId) {
-        if (ignored) {
-          edge.ignored = true
-          edge.class = 'ignored-edge'
-        } else {
-          const otherNodeId = edge.source === nodeId ? edge.target : edge.source
-          const otherNode = findNode(otherNodeId)
-          if (otherNode.ignored) return
-          delete edge.ignored
-          if (edge.class) {
-            edge.class = edge.class.replace('ignored-edge', '').trim()
-          }
-        }
+    edges.value = edges.value.map((edge) => {
+      if (edge.source !== nodeId && edge.target !== nodeId) return edge
+      if (ignored) return { ...edge, ignored: true, class: 'ignored-edge' }
+      const otherNodeId = edge.source === nodeId ? edge.target : edge.source
+      const otherNode = findNode(otherNodeId)
+      if (!otherNode) throw new Error(`Cannot update edge for missing workflow node: ${otherNodeId}`)
+      if (otherNode.ignored) return edge
+      const nextEdge = { ...edge }
+      delete nextEdge.ignored
+      if (nextEdge.class) {
+        nextEdge.class = nextEdge.class.replace('ignored-edge', '').trim()
       }
+      return nextEdge
     })
-    node.ignored = ignored
+    replaceNode(nodeId, (item) => ({ ...item, ignored }))
   },
 }
-watch(() => nodeMessagesCount.value, () => {
-  while (nodeMessages.value.length > 0) {
-    const { action, data, nodeId } = useNodeMessages.pop()
-    nodeEvents[action](data, nodeId)
+let processingNodeMessages = false
+const processNodeMessages = () => {
+  if (processingNodeMessages) return
+  processingNodeMessages = true
+  try {
+    while (nodeMessages.value.length > 0) {
+      const message = useNodeMessages.pop()
+      if (!message) throw new Error('Workflow node action queue returned no message')
+      const { action, data, nodeId } = message
+      const handler = nodeEvents[action]
+      if (!handler) throw new Error(`Unsupported workflow node action: ${action}`)
+      handler(data, nodeId)
+    }
+  } finally {
+    processingNodeMessages = false
   }
-})
+}
+watch(() => nodeMessages.value.length, processNodeMessages, { flush: 'sync' })
 
 let ghostMenuItem
 const onTouchStart = (event) => {
@@ -719,7 +832,7 @@ const addNodeToCanvas = (nodeType, position, updateTemplateData = {}, extraData 
     ...extraData,
   }
 
-  addNodes([newNode])
+  nodes.value = [...nodes.value, newNode]
   recentNodeTypes.value = [nodeType, ...recentNodeTypes.value.filter((item) => item !== nodeType)].slice(0, 10)
   localStorage.setItem(NODE_RECENT_STORAGE_KEY, JSON.stringify(recentNodeTypes.value))
 }
@@ -917,6 +1030,7 @@ const codeEditorModal = reactive({
   updateCode: (code) => {
     flushHistory()
     const workflowData = JSON.parse(code)
+    workflowData.nodes = normalizeWorkflowNodes(workflowData.nodes)
     currentWorkflow.value.data.ui = workflowData.ui || {}
     elements.value = [...workflowData.nodes, ...workflowData.edges]
 
@@ -936,7 +1050,6 @@ const codeEditorModal = reactive({
         })
       }
     })
-    savedWorkflowHash.value = getWorkflowHash(currentWorkflow.value)
   },
 })
 
@@ -952,11 +1065,11 @@ const { layout } = useLayout()
 async function layoutGraph(direction) {
   flushHistory()
   const result = layout(nodes.value, edges.value, direction)
-  elements.value.forEach((element) => {
-    if (Object.keys(element).includes('handleBounds')) {
-      element.position = result.find(node => node.id === element.id).position
-    }
-  })
+  const positions = new Map(result.map(node => [node.id, node.position]))
+  nodes.value = nodes.value.map(node => ({
+    ...node,
+    position: positions.get(node.id) || node.position,
+  }))
 
   nextTick(() => {
     fitView()
@@ -1281,7 +1394,8 @@ const llmNodesCount = computed(() => {
 
         <a-layout-content class="editor-canvas">
           <VueFlow
-            v-model="elements"
+            v-model:nodes="flowNodes"
+            v-model:edges="flowEdges"
             :node-types="nodeTypes"
             :edges-updatable="true"
             @edge-update="onEdgeUpdate"

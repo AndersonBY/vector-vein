@@ -76,7 +76,7 @@ export default defineConfig(({ command, mode, ssrBuild }) => {
               if (!id.includes('node_modules')) return
               if (id.includes('echarts') || id.includes('zrender') || id.includes('vue-echarts')) return 'vendor-echarts'
               if (id.includes('@codemirror') || id.includes('/codemirror/') || id.includes('\\codemirror\\') || id.includes('vue-codemirror')) return 'vendor-codemirror'
-              if (id.includes('@vue-flow') || id.includes('@dagrejs')) return 'vendor-vueflow'
+              if (id.includes('@xyflow') || id.includes('@dagrejs')) return 'vendor-vueflow'
               if (id.includes('markmap')) return 'vendor-markmap'
               if (id.includes('katex') || id.includes('markdown-it') || id.includes('highlight.js')) return 'vendor-markdown'
             },

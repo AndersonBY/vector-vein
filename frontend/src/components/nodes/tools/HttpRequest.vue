@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch, watchEffect } from 'vue'
-import { useVueFlow } from '@vue-flow/core'
+import { useVueFlow } from '@xyflow/vue'
 import { useI18n } from 'vue-i18n'
 import BaseNode from '@/components/nodes/BaseNode.vue'
 import BaseField from '@/components/nodes/BaseField.vue'
@@ -22,8 +22,8 @@ watch(() => props.data.template, value => {
   fieldsData.value = value
   initialize()
 })
-const { edges, nodes } = useVueFlow()
-const connected = field => edges.value.some(edge => !edge.ignored && edge.target === props.id && !nodes.value.some(node => node.id === edge.source && node.ignored)
+const { getEdges, getNodes } = useVueFlow()
+const connected = field => getEdges.value.some(edge => !edge.ignored && edge.target === props.id && !getNodes.value.some(node => node.id === edge.source && node.ignored)
   && [field, fieldsData.value[field].id, fieldsData.value[field].name].filter(Boolean).includes(edge.targetHandle))
 const bodyKind = computed(() => connected('body_type') ? 'text' : fieldsData.value.body_type.value)
 watchEffect(() => {

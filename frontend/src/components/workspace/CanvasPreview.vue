@@ -2,12 +2,12 @@
 import { computed, nextTick, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { theme } from 'ant-design-vue'
-import { Handle, Position, VueFlow, useVueFlow } from '@vue-flow/core'
-import { Background } from '@vue-flow/background'
+import { Handle, Position, VueFlow, setupVueFlow } from '@xyflow/vue'
+import { Background } from '@xyflow/vue'
 import { AddOne, ReduceOne, FullScreenOne } from '@/icons'
 import { getWorkflowPreview } from '@/utils/workflowPreview'
-import '@vue-flow/core/dist/style.css'
-import '@vue-flow/core/dist/theme-default.css'
+import '@xyflow/vue/dist/style.css'
+import '@xyflow/vue/dist/xy-theme.css'
 
 const props = defineProps({
   workflow: { type: Object, default: () => ({}) },
@@ -24,7 +24,8 @@ const canvasStyle = computed(() => ({
   '--preview-primary': token.value.colorPrimary,
 }))
 const flowId = `workflow-preview-${useId()}`
-const { fitView, zoomIn, zoomOut } = useVueFlow(flowId)
+const flow = setupVueFlow({ id: flowId })
+const { fitView, zoomIn, zoomOut } = flow
 const preview = computed(() => getWorkflowPreview(props.workflow, t, te))
 const fit = () => fitView({ padding: 0.2, maxZoom: 1 })
 watch(preview, async () => {

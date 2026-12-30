@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeMount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useVueFlow } from '@vue-flow/core'
+import { useVueFlow } from '@xyflow/vue'
 import ModelPicker from '@/components/ModelPicker.vue'
 import BaseLLMComponent from './_BaseLLM.vue'
 import BaseField from '@/components/nodes/BaseField.vue'
@@ -23,11 +23,11 @@ const props = defineProps({
 const fieldsData = ref(props.data.template)
 const modelCatalogStore = useModelCatalogStore()
 const { t } = useI18n()
-const { edges } = useVueFlow()
+const { getEdges } = useVueFlow()
 const showProviderField = computed(() => {
   const field = fieldsData.value.model_provider
   const handle = field?.id || field?.name || 'model_provider'
-  return field?.show || edges.value.some(edge =>
+  return field?.show || getEdges.value.some(edge =>
     (edge.source === props.id && edge.sourceHandle === handle) ||
     (edge.target === props.id && edge.targetHandle === handle))
 })

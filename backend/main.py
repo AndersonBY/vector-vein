@@ -32,6 +32,24 @@ except UpgradeBackupError as exc:
     _upgrade_backup_error = exc
 
 
+def configure_webview_remote_debugging(debug: bool) -> None:
+    """Enable CDP only when an explicit debug port is requested."""
+    raw_port = os.environ.get("VECTORVEIN_REMOTE_DEBUGGING_PORT")
+    if raw_port is None or raw_port.strip() == "":
+        return
+    if not debug:
+        raise RuntimeError(
+            "VECTORVEIN_REMOTE_DEBUGGING_PORT requires a debug build or VECTORVEIN_DEBUG=1"
+        )
+    try:
+        port = int(raw_port)
+    except ValueError as exc:
+        raise ValueError("VECTORVEIN_REMOTE_DEBUGGING_PORT must be an integer") from exc
+    if not 1024 <= port <= 65535:
+        raise ValueError("VECTORVEIN_REMOTE_DEBUGGING_PORT must be between 1024 and 65535")
+    webview.settings["REMOTE_DEBUGGING_PORT"] = port
+
+
 class MainServer:
     def __init__(self):
         self._lifecycle_lock = threading.Lock()
@@ -48,6 +66,7 @@ class MainServer:
             self.DEBUG = debug_flag_path.read_text() == "1"
         else:
             self.DEBUG = os.environ.get("VECTORVEIN_DEBUG", "0") == "1"
+        configure_webview_remote_debugging(self.DEBUG)
         if version_path.exists():
             VERSION = version_path.read_text().strip()
         else:

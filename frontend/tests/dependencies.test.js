@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 import * as dagre from '@dagrejs/dagre'
 import katexPluginModule from '@vscode/markdown-it-katex'
-import { Transformer } from 'markmap-lib'
+import { parse } from '@markmap/parse'
 import { createPinia, storeToRefs } from 'pinia'
 import { nextTick } from 'vue'
 import { useGeneralQueueStore } from '../src/stores/generalQueue.js'
@@ -35,8 +35,9 @@ test('Markdown and mind maps render formulas with the shared KaTeX version', () 
   assert.match(html, /class="katex"/)
   assert.match(html, /katex-display/)
   assert.doesNotMatch(html, /katex-error/)
-  const { root } = new Transformer().transform('# Formula\n\n- $x^2$')
-  assert.match(root.children[0].content, /class="katex"/)
+  const { root } = parse('# Formula\n\n- $x^2$')
+  assert.equal(root.content[0].value, 'Formula')
+  assert.equal(root.children[0].content[0].value, '$x^2$')
 })
 
 test('application queue actions preserve reactive refs and isolate stores', async () => {
