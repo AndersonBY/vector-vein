@@ -28,6 +28,7 @@ a = Analysis(
         ("./web/logo.svg", "web/."),
         ("./web/assets", "web/assets"),
         ("./assets", "assets"),
+        ("./task_agent/system_skills", "task_agent/system_skills"),
     ],
     hiddenimports=[
         "api",

@@ -125,9 +125,14 @@ pnpm exec vite build
 cd backend
 pdm run cli --workspace ./workspace init
 pdm run cli --workspace ./workspace workflow list
+pdm run cli --workspace ./workspace task-agent control head
+pdm run cli --workspace ./workspace task-agent control list --kind session --limit 20
 ```
 
 完整 CLI 参数、退出码与自动化集成方式见 [Workflow CLI 文档](cli.md)。
+Task Agent 运行时还内置了 `vector-vein-control-plane` 系统 Skill，允许具备
+Shell 权限的 Agent 通过同一组控制面命令查询和修改 Skill、MCP、Agent 配置、
+工作流与任务历史。写操作经过服务层校验，现有任务仍保持创建时的能力快照。
 
 ---
 

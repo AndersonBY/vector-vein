@@ -64,6 +64,7 @@ def selected_skills(task_root: Path, store: BusinessStore, skill_ids: Any) -> li
     skills_root = (Path(task_root).resolve() / "skills").resolve()
     descriptors: list[dict[str, Any]] = []
     seen_names: dict[str, str] = {}
+    from .control_plane import SYSTEM_SKILL_NAME
     for sid in ids:
         record = store.get_skill(sid)
         if record is None:
@@ -71,6 +72,8 @@ def selected_skills(task_root: Path, store: BusinessStore, skill_ids: Any) -> li
         if not record.get("enabled", True):
             raise SkillLibraryError("skill_disabled", f"Selected skill '{sid}' is disabled")
         name = record["name"]
+        if name == SYSTEM_SKILL_NAME:
+            raise SkillLibraryError("reserved_skill_name", f"Skill name '{SYSTEM_SKILL_NAME}' is reserved by VectorVein")
         if name in seen_names:
             raise SkillLibraryError(
                 "duplicate_skill_name",
@@ -327,9 +330,21 @@ def validate_frozen_integrations(task_root: Path, snapshot: dict[str, Any], save
     skills_root = (Path(task_root).resolve() / "skills").resolve()
     available_skills: list[dict[str, Any]] = []
     skill_roots: list[str] = []
+    from .control_plane import SYSTEM_SKILL_DIR, SYSTEM_SKILL_ID, system_skill_snapshot_descriptor
+    system_descriptor = system_skill_snapshot_descriptor()
+    available_skills.append({
+        "name": system_descriptor["name"],
+        "description": system_descriptor["description"],
+        "location": system_descriptor["location"],
+    })
+    skill_roots.append(str(SYSTEM_SKILL_DIR))
     for item in expected_skills:
         if not isinstance(item, dict):
             raise ValueError("Invalid frozen skill descriptor")
+        if item.get("skill_id") == SYSTEM_SKILL_ID:
+            if item != system_descriptor:
+                raise ValueError("Frozen system Skill descriptor does not match the bundled Skill")
+            continue
         raw_bundle = item.get("bundle_path")
         raw_location = item.get("location")
         if not isinstance(raw_bundle, str) or not isinstance(raw_location, str):
@@ -358,7 +373,18 @@ def validate_frozen_integrations(task_root: Path, snapshot: dict[str, Any], save
 
 
 def render_frozen_skills_prompt(snapshot: dict[str, Any]) -> str:
-    skills = snapshot.get("skills") or []
+    from .control_plane import system_skill_descriptor
+    raw_skills = [system_skill_descriptor(), *(snapshot.get("skills") or [])]
+    seen: set[str] = set()
+    skills: list[dict[str, Any]] = []
+    for item in raw_skills:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name or name in seen:
+            continue
+        seen.add(name)
+        skills.append(item)
     if not skills:
         return ""
     entries = [

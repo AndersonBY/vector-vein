@@ -1,4 +1,4 @@
-# Workflow CLI
+# VectorVein CLI
 
 Run `pdm run cli` in backend, or use the console executable `VectorVeinCLI` included beside the desktop executable in CLI-enabled builds. Commands write UTF-8 JSON to stdout; progress goes to stderr. No desktop window or external broker/worker is required.
 
@@ -11,6 +11,40 @@ VectorVeinCLI --workspace WORKSPACE --result-file audit.json task-agent audit TA
 ```
 
 The JSON contains session and operation identifiers, sequence numbers, record types, digests and policy metadata. It excludes message bodies and tool content. Check the exit code before using the export. See [Task Agent storage](task-agent-runtime.md#process-and-storage) for key backup and legacy history.
+
+## Task Agent control plane
+
+The Task Agent runtime includes a compact control-plane CLI. It is the supported
+way for an Agent with shell access to inspect or change VectorVein itself. The
+desktop ships a built-in `vector-vein-control-plane` system Skill that explains
+the same contract at runtime.
+
+```sh
+VectorVeinCLI --workspace WORKSPACE task-agent control head
+VectorVeinCLI --workspace WORKSPACE task-agent control list --kind skill
+VectorVeinCLI --workspace WORKSPACE task-agent control list --kind session --visibility all
+VectorVeinCLI --workspace WORKSPACE task-agent control get --kind session TASK_ID --lod 1
+VectorVeinCLI --workspace WORKSPACE task-agent control act skill.save --input-file inputs/skill.json
+```
+
+The command surface has four intent levels. `head` returns a bounded LOD-0
+snapshot, `list` returns LOD-1 catalog entries, `get` reads one object at LOD 0,
+1 or 2, and `act` applies one validated write or targeted task inspection. The
+supported action names are `skill.save`, `skill.import`, `skill.delete`,
+`mcp.save`, `mcp.test`, `mcp.tool_enable`, `mcp.delete`, `agent.save`,
+`workflow.create`, `workflow.update`, `workflow.delete`, `task.list`,
+`task.get` and `task.inspect`.
+
+Action input is a JSON object. Destructive actions require `confirm: true`.
+Workflow updates can include `expected_version` and fail as a whole when the
+saved version changed. JSON is written to stdout. Dynamic `<hint>` guidance is
+written to stderr and is capped at three items per action. Secrets and private
+MCP URLs remain backend-managed and must not be placed in action input.
+
+Skill, MCP, Agent and workflow changes apply to newly created tasks. Existing
+tasks retain their frozen configuration and history. The control CLI reads task
+history through the product projection and does not access `tasks.db`,
+`sessions-s1.db` or session keys directly.
 
 Global options precede the command:
 

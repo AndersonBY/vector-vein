@@ -39,6 +39,24 @@ def parser():
     task_agent.add_parser("serve", help="Run the desktop Task Agent App Server over stdio")
     audit = task_agent.add_parser("audit", help="Verify the signed task ledger and export content-free audit records")
     audit.add_argument("task_id")
+    control = task_agent.add_parser("control", help="Operate the VectorVein Task Agent control plane")
+    control_commands = control.add_subparsers(dest="control_command", required=True)
+    control_commands.add_parser("head", help="Return a compact control-plane HEAD snapshot")
+    listing = control_commands.add_parser("list", help="List a control-plane catalog")
+    listing.add_argument("--kind", choices=("skill", "mcp", "agent", "workflow", "task", "session"), required=True)
+    listing.add_argument("--search", default="")
+    listing.add_argument("--limit", type=int, default=20)
+    listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--visibility", choices=("visible", "hidden", "all"), default="visible")
+    detail = control_commands.add_parser("get", help="Read one control-plane object")
+    detail.add_argument("--kind", choices=("skill", "mcp", "agent", "workflow", "task", "session"), required=True)
+    detail.add_argument("id")
+    detail.add_argument("--lod", type=int, choices=(0, 1, 2), default=1)
+    action = control_commands.add_parser("act", help="Apply one validated control-plane intent")
+    action.add_argument("operation", help="For example skill.save, mcp.test or workflow.update")
+    action_input = action.add_mutually_exclusive_group(required=True)
+    action_input.add_argument("--input-file", type=Path, help="JSON object containing the operation input")
+    action_input.add_argument("--json", help="Inline JSON object containing the operation input")
     commands = groups.add_parser("workflow").add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list")
     listing.add_argument("--search", default="")
@@ -148,6 +166,35 @@ def record_result(record, full=False):
 
 
 def execute(args):
+    if args.group == "task-agent" and vars(args).get("command") == "control":
+        from task_agent.control_plane import ControlPlane
+        from task_agent.service import TaskAgentService
+        from utilities.config import config
+        from api.workflow_api import WorkflowAPI
+
+        service = TaskAgentService(Path.cwd(), data_path=Path(config.data_path).resolve())
+        try:
+            plane = ControlPlane(service, WorkflowAPI())
+            if args.control_command == "head":
+                return plane.head(), 0
+            if args.control_command == "list":
+                return plane.list(args.kind, search=args.search, limit=args.limit, offset=args.offset, visibility=args.visibility), 0
+            if args.control_command == "get":
+                return plane.get(args.kind, args.id, lod=args.lod), 0
+            if args.control_command == "act":
+                if args.input_file is not None:
+                    payload = read_json(args.input_file)
+                else:
+                    payload = json.loads(args.json)
+                if not isinstance(payload, dict):
+                    raise ValueError("Control-plane action input must be a JSON object")
+                result, hints = plane.act(args.operation, payload)
+                result["_hints"] = hints
+                return result, 0
+            raise ValueError("Unknown control-plane command")
+        finally:
+            service.stop()
+
     if args.group == "init":
         return {"workspace": str(Path.cwd()), "version": version()}, 0
     from api.workflow_api import WorkflowAPI
@@ -239,7 +286,7 @@ def main(argv=None):
     if isinstance(sys.stdin, io.TextIOWrapper):
         sys.stdin.reconfigure(encoding="utf-8")
     args = parser().parse_args(argv)
-    for name in ("workspace", "settings", "output_dir", "result_file", "file", "inputs"):
+    for name in ("workspace", "settings", "output_dir", "result_file", "file", "inputs", "input_file"):
         value = getattr(args, name, None)
         if value is not None:
             setattr(args, name, value.resolve())
@@ -257,7 +304,7 @@ def main(argv=None):
             from task_agent.server import serve
             return serve()
         with contextlib.redirect_stdout(sys.stderr):
-            if args.group == "task-agent":
+            if args.group == "task-agent" and args.command == "audit":
                 from task_agent.session_storage import audit_session
                 from task_agent.service import required_id
                 from utilities.config import config
@@ -268,10 +315,15 @@ def main(argv=None):
                 result, code = execute(args)
     except Exception as exc:
         from utilities.upgrade_backup import UpgradeBackupError
+        from task_agent.control_plane import ControlPlaneError
 
         # Provider errors may contain credentials; only configuration errors expose a message.
         result = {"error": type(exc).__name__}
-        if type(exc).__name__ == "ValidationError":
+        if isinstance(exc, ControlPlaneError):
+            result = {"error": "control_plane_error", "code": exc.code, "message": str(exc)}
+            if exc.details:
+                result["details"] = exc.details
+        elif type(exc).__name__ == "ValidationError":
             result["message"] = "Configuration validation failed; check the selected settings and schema"
         elif isinstance(exc, (UpgradeBackupError, ValueError, FileNotFoundError)):
             result["message"] = str(exc)
@@ -285,11 +337,16 @@ def main(argv=None):
             cache.close()
             database.close()
             config.close()
+    hints = result.pop("_hints", []) if isinstance(result, dict) else []
     encoded = json.dumps(result, ensure_ascii=False, default=str, indent=2)
     if args.result_file:
         args.result_file.parent.mkdir(parents=True, exist_ok=True)
         args.result_file.write_text(encoded + "\n", encoding="utf-8")
     print(encoded)
+    if hints:
+        print("<hint>", file=sys.stderr)
+        for hint in hints[:3]:
+            print(str(hint), file=sys.stderr)
     return code
 
 

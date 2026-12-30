@@ -226,7 +226,8 @@ class TaskAgentAPI:
     def skills(self, payload):
         def operation():
             search = (payload or {}).get("search", "")
-            return {"skills": task_agent_service().list_skills(search)}
+            from task_agent.control_plane import system_skill_catalog_entry
+            return {"skills": task_agent_service().list_skills(search), "system_skill": system_skill_catalog_entry()}
         return _call(operation)
 
     def skill(self, payload):

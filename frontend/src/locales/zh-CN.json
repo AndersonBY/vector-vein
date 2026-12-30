@@ -1165,7 +1165,7 @@
       "profile_filter_mcp": "已配置 MCP",
       "profile_skill_count": "{count} 个技能",
       "profile_mcp_count": "{count} 个 MCP 工具",
-      "profile_skills_description": "选择此 Agent 可按需加载的本地技能（最多 20 个）。技能说明和资源仅在任务中激活时读取。",
+      "profile_skills_description": "选择此 Agent 可按需加载的额外本地技能（最多 20 个）。系统技能始终可用，技能说明和资源仅在任务中激活时读取。",
       "profile_mcp_description": "选择此 Agent 可调用的已验证 MCP 工具（最多 64 个）。仅授予所选工具，不会自动启用整个服务的全部工具。",
       "profile_select_skills": "搜索或选择可用技能…",
       "profile_select_mcp": "搜索或选择可用 MCP 工具…",

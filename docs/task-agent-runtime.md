@@ -37,11 +37,20 @@ Submissions persist their original method, IDs, expected turn and payload before
 - Controls: suspend, resume, cancel, steering and follow-up use public protocol operations. Cancellation uses the retained completion reason; acceptance alone is not proof that execution stopped. Ended tasks with unresolved external operations retain a warning.
 - Files: bounded browsing and previews of task inputs and generated files; text/Markdown/image previews, native document opening and folder reveal. Relative links under inputs/ and outputs/ open the task preview. Paths cannot escape the task workspace; private runtime resources are excluded. Tool-result text is read through the public paginated receipt API. Native opening is limited to document extensions.
 
-The enabled tools are ask_user, todo_write, find_files, file_info, read_file, search_files and read_image, plus write_file/edit_file when the task configuration allows them. Legacy task snapshots keep their original workspace boundary. New tasks may access external file paths through the approval policy below. Private retained resources use durable storage under data/task-agent/retained. The subprocess is not an operating-system sandbox.
+The enabled tools are ask_user, todo_write, find_files, file_info, read_file, search_files, read_image and `activate_skill`, plus write_file/edit_file when the task configuration allows them. Legacy task snapshots keep their original workspace boundary. New tasks may access external file paths through the approval policy below. Private retained resources use durable storage under data/task-agent/retained. The subprocess is not an operating-system sandbox.
+
+Every new runtime also exposes the built-in `vector-vein-control-plane` system
+Skill. After activation, it documents the bundled `task-agent control` CLI for
+reading the control-plane HEAD, browsing compact Skill/MCP/Agent/workflow/task
+indexes, inspecting a selected task, and applying validated Skill, MCP, Agent
+profile or workflow changes. The CLI writes JSON data to stdout and bounded
+dynamic hints to stderr. It calls the existing service layer, never edits the
+Task Agent databases directly, and requires explicit confirmation for
+destructive actions.
 
 The `list` API accepts optional `statuses`, `agent_id`, `sort_by` (`created_at` or `updated_at`), `sort_order` (`asc` or `desc`) and `summary`. With `summary: true`, it returns the filtered `total`, historical Agent choices within the Project scope, and each visible task's maximum saved timeline cycle as `current_cycle_index`. Filtering and sorting precede pagination. Summary queries use the product database without per-task engine calls; sidebar and workbench polling omit summaries and event aggregates. The desktop catalog shows actual Project/model fields instead of unsupported public-sharing and platform-credit columns.
 
-Bash and configured worker sub-agents are enabled for new general-Agent tasks. Skills and MCP tools are available only when explicitly selected. Task forks and full execution-history pagination are not enabled. Workflow and MCP execution honor the existing ask/auto/full approval policy. Workflow approval and HumanFeedback checkpoints are distinct from ask_user questions.
+Bash and configured worker sub-agents are enabled for new general-Agent tasks. The built-in control-plane Skill is always available. Other Skills and MCP tools are available only when explicitly selected. Task forks and full execution-history pagination are not enabled. Workflow and MCP execution honor the existing ask/auto/full approval policy. Workflow approval and HumanFeedback checkpoints are distinct from ask_user questions.
 
 ## Skills and MCP
 

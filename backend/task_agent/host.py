@@ -101,6 +101,17 @@ def capability_instructions(snapshot: dict, *, child=False) -> str:
     if snapshot.get("knowledge_bases"):
         from .knowledge import KNOWLEDGE_INSTRUCTIONS
         text += KNOWLEDGE_INSTRUCTIONS
+    from .control_plane import SYSTEM_SKILL_NAME, cli_invocation_hint
+    if snapshot.get("agent_profile", {}).get("allow_shell"):
+        text += (
+            f"\nA built-in system Skill named `{SYSTEM_SKILL_NAME}` is available. Activate it before querying or changing VectorVein's control plane. "
+            f"The exact command form for this runtime is {cli_invocation_hint()}."
+        )
+    else:
+        text += (
+            f"\nA built-in system Skill named `{SYSTEM_SKILL_NAME}` is available, but the current task has no Shell tool. "
+            "Ask the user to enable Shell access before attempting control-plane CLI actions."
+        )
     return text + workspace_instructions(snapshot) + render_frozen_skills_prompt(snapshot)
 
 

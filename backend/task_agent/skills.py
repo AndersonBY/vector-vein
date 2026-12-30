@@ -694,6 +694,9 @@ class SkillsLibrary:
                 "Missing or empty 'name' in SKILL.md frontmatter",
                 diagnostics=["Missing required field in frontmatter: name"],
             )
+        from .control_plane import SYSTEM_SKILL_NAME
+        if raw_name.strip() == SYSTEM_SKILL_NAME:
+            raise SkillLibraryError("reserved_skill_name", f"Skill name '{SYSTEM_SKILL_NAME}' is reserved by VectorVein")
 
         staging_base = self.skills_root / ".staging"
         staging_base.mkdir(parents=True, exist_ok=True)

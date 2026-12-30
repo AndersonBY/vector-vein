@@ -1165,7 +1165,7 @@
       "profile_filter_mcp": "MCP configured",
       "profile_skill_count": "{count} skills",
       "profile_mcp_count": "{count} MCP tools",
-      "profile_skills_description": "Choose local skills this Agent can activate on demand (up to 20). Skill instructions and bundled files are loaded only when activated.",
+      "profile_skills_description": "Choose additional local skills this Agent can activate on demand (up to 20). The system Skill is always available. Skill instructions and bundled files are loaded only when activated.",
       "profile_mcp_description": "Choose verified MCP tools this Agent can invoke (up to 64). Only selected tools are granted, never all tools on a server automatically.",
       "profile_select_skills": "Search or select available skills…",
       "profile_select_mcp": "Search or select available MCP tools…",

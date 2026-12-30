@@ -116,6 +116,7 @@ def test_skills_api_crud_import_and_versioned_resources_after_catalog_delete(ser
     listed = api.skills({"search": "alpha"})
     assert listed["status"] == 200
     assert [item["skill_id"] for item in listed["data"]["skills"]] == ["alpha_skill"]
+    assert listed["data"]["system_skill"]["name"] == "vector-vein-control-plane"
     detail = api.skill({"skill_id": "alpha_skill"})
     assert detail["status"] == 200
     assert detail["data"]["version"] == 2
@@ -460,11 +461,13 @@ def test_host_validates_frozen_integrations_and_preserves_mcp_open_schema_and_sk
     req = SimpleNamespace(thread_id="task_host", cwd=cwd, metadata={"model_snapshot": snapshot})
     agent = host.resolve_agent(req)
     assert "<available_skills>" in agent.instructions
+    assert "vector-vein-control-plane" in agent.instructions
     assert "host-skill" in agent.instructions
     assert "<available_skills>" in agent.sub_agents["worker"].system_prompt
 
     run_cfg = host.build_run_config(req)
     assert "activate_skill" in run_cfg.tool_policy.allowed_tools
+    assert any(item["name"] == "vector-vein-control-plane" for item in run_cfg.metadata["available_skills"])
     assert "write_file" not in run_cfg.tool_policy.allowed_tools
     assert "bash" not in run_cfg.tool_policy.allowed_tools
 
