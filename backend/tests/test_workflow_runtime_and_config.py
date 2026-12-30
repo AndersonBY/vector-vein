@@ -1483,16 +1483,23 @@ def test_codex_r3_runtime_generation_fence_config_surrogates_and_log_tail(tmp_pa
     f_live_cancel = rt_reentrant.submit_callable(lambda: "never", on_cancel=canceled_live.set)
     assert f_live_cancel.cancel() is True
     assert canceled_live.wait(1.0)
-    # External future.add_done_callback blocking 180ms + reentrant stop() must respect stop(timeout=0.02).
-    ext_cb_done = threading.Event()
+    # Prove stop returns while the external callback is still blocked, independent of runner speed.
+    cb_entered.clear()
+    cb_release.clear()
+    cb_done.clear()
     f_ext = rt_reentrant.submit_callable(lambda: "never")
-    f_ext.add_done_callback(lambda _fut: (rt_reentrant.stop(timeout=0.01), time.sleep(0.18), ext_cb_done.set()))
-    t_ext = time.monotonic()
-    assert rt_reentrant.stop(timeout=0.02) is False
-    assert (time.monotonic() - t_ext) < 0.15
-    gate_out.set()
+    f_ext.add_done_callback(reentrant_slow_callback)
+    try:
+        assert rt_reentrant.stop(timeout=0.02) is False
+        assert cb_entered.wait(2.0)
+        assert f_ext.cancelled()
+        assert not cb_done.is_set()
+        assert rt_reentrant.state == "DRAINING"
+    finally:
+        cb_release.set()
+        gate_out.set()
     f_gate.result(timeout=5.0)
-    assert ext_cb_done.wait(2.0)
+    assert cb_done.wait(2.0)
     assert rt_reentrant.stop(timeout=2.0) is True
 
     # L2: LogServer.get_log_content preserves multi-byte UTF-8 and line order across multi-4KB blocks.
