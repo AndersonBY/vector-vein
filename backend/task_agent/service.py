@@ -606,7 +606,7 @@ class TaskAgentService:
         ledger_path = self.task_root / "sessions-s1.db"
         if ledger_path.is_file() and not archived and task["status"] != "PENDING":
             from .session_storage import open_session_store
-            from vv_agent.kernel._sql import Conflict
+            from vv_agent.session.store import Conflict
             try:
                 with open_session_store(self.task_root) as session_store:
                     events.extend(durable_reasoning_events(session_store, tid))

@@ -1,6 +1,6 @@
 # Task Agent runtime
 
-The desktop Task Agent uses vv-agent 1.3.0, Contract 45.0.0 and App Server v5 with Python 3.14, vv-llm 0.10.13 and MCP 2.3.0. The client negotiates the 1.3 reasoning capability and consumes the official reasoning item notifications for live previews. Durable task history still comes from the event ledger. The SQLite execution ledger uses S1 (user_version 4). The desktop enables W3 reads, writes and worker support for local execution, including native child sessions. It runs one local worker over stdio. The worker resumes scanning after its last drive claim so a waiting parent cannot repeatedly take the only slot ahead of its children.
+The desktop Task Agent uses vv-agent 2.0.0 and App Server v5 with Python 3.14, vv-llm 0.11.0 and MCP 2.4.1. The client negotiates the current reasoning capability and consumes the official reasoning item notifications for live previews. Durable task history still comes from the event ledger. The SQLite execution ledger uses S1 (user_version 4). The desktop enables W3 reads, writes and worker support for local execution, including native child sessions. It runs one local worker over stdio. The worker resumes scanning after its last drive claim so a waiting parent cannot repeatedly take the only slot ahead of its children.
 
 ## Process and storage
 
@@ -254,7 +254,7 @@ the last entered positive limit; turning it off saves zero. Existing explicit li
 frozen task snapshots keep their values. Task details display unlimited progress without a
 fabricated denominator. Positive limits support the SDK's uint32 range.
 
-vv-agent 1.3.0 requires a positive uint32 runtime budget; passing `None` silently falls back
+vv-agent 2.0.0 requires a positive uint32 runtime budget; passing `None` silently falls back
 to 10 cycles. The desktop maps zero to the public API's maximum budget, 4,294,967,295,
 for both the parent run and worker sub-agent. This removes the previous 50-cycle application
 cap while retaining the SDK's integer boundary. Tasks still finish normally or can be stopped.

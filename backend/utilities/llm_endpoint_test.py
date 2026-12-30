@@ -9,6 +9,7 @@ from anthropic import AnthropicBedrock
 from openai import OpenAI, Omit
 from pydantic import ValidationError
 from vv_llm.chat_clients import create_chat_client
+from vv_llm.chat_clients._anthropic_http import Request as AnthropicRequest
 from vv_llm.settings import Settings as LlmSettings
 from vv_llm.types import BackendType, EndpointSetting
 
@@ -138,9 +139,26 @@ def run_model_endpoint_test(payload):
             if isinstance(reasoning, str) and reasoning:
                 data["reasoning_content"] = reasoning
             return data
-        response = raw.messages.create(messages=messages, max_tokens=2048, stream=False, **options)
-        data = {"content": "".join(block.text for block in response.content if block.type == "text")}
-        reasoning = "".join(block.thinking for block in response.content if block.type == "thinking")
+        if adapter == "anthropic_bedrock":
+            response = raw.messages.create(messages=messages, max_tokens=2048, stream=False, **options)
+            data = {"content": "".join(block.text for block in response.content if block.type == "text")}
+            reasoning = "".join(block.thinking for block in response.content if block.type == "thinking")
+            if reasoning:
+                data["reasoning_content"] = reasoning
+            return data
+
+        response = raw.send(AnthropicRequest(
+            {"model": model, "messages": messages, "max_tokens": 2048, "stream": False},
+            headers={"Authorization": f"Bearer {endpoint.api_key}"},
+            timeout=REQUEST_TIMEOUT,
+        ))
+        try:
+            payload = response.json()
+        finally:
+            response.close()
+        content_blocks = payload.get("content", [])
+        data = {"content": "".join(block["text"] for block in content_blocks if block.get("type") == "text")}
+        reasoning = "".join(block["thinking"] for block in content_blocks if block.get("type") == "thinking")
         if reasoning:
             data["reasoning_content"] = reasoning
         return data

@@ -11,7 +11,7 @@
 - **后端环境**
   - **Python**：`>=3.14, <3.15`（固定使用 Python 3.14）
   - **包管理器**：[PDM](https://pdm.fming.dev/latest/#installation)
-  - 核心运行时依赖基线：`vv-agent==1.3.0`（Contract 45.0.0）、`vv-llm==0.10.13`、`mcp==2.3.0`、`pywebview>=6.2.1`、`qdrant-client>=1.20.1`
+  - 核心运行时依赖基线：`vv-agent>=2.0.0`、`vv-llm>=0.11.0`、`mcp>=2.4.1`、`anthropic>=1.17,<2`、`pywebview>=6.2.1`、`qdrant-client>=1.21.0`
 - **前端环境**
   - **Node.js**：`22.x`
   - **包管理器**：`pnpm 11.0.8`

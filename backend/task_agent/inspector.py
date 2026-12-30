@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from vv_agent._token_counting import count_tokens, resolve_model_token_limits
+from vv_agent._token_counting import resolve_model_token_limits
+from vv_llm.chat_clients.utils import get_token_counts as count_tokens
 
 from .projection import event_time
 from .usage import clean_usage, count as clean_count
@@ -293,7 +294,7 @@ def _requests_from_s1(
         return [], [], None
 
     from .session_storage import open_session_store
-    from vv_agent.kernel._sql import Conflict
+    from vv_agent.session.store import Conflict
     from vv_agent.session.projection import hydrate_record_payload, hydration_for_session_store
     from vv_agent.session.runtime import model_usage
 

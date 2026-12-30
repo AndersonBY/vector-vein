@@ -2,19 +2,19 @@
 authors = [{name = "MakerBi", email = "biying@vectorvein.com"}]
 dependencies = [
   "cryptography>=51.0.1",
-  "pywin32>=312; sys_platform == 'win32'",
+  "pywin32>=312; sys_platform == \"win32\"",
   "pywebview>=6.2.1",
   "httpx>=0.29.0",
-  "peewee>=4.5.3",
-  "pypdf>=7.4.1",
+  "peewee>=4.5.4",
+  "pypdf>=7.4.2",
   "mammoth>=1.13.1",
   "openpyxl>=3.1.5",
   "python-pptx>=1.0.2",
-  "openai>=3.72.0",
+  "openai>=3.76.1",
   "python-docx>=1.2.0",
   "pandas>=3.1.2",
   "yagmail>=0.16.0",
-  "qdrant-client>=1.20.1",
+  "qdrant-client>=1.21.0",
   "markdown2>=2.5.6",
   "tiktoken>=0.14.0",
   "pyinstaller>=6.22.3",
@@ -26,12 +26,14 @@ dependencies = [
   "pathspec>=1.1.1",
   "langchain-text-splitters>=1.2.0",
   "sqlparse>=0.6.1",
-  "anthropic>=2.22.0",
+  # vv-agent 2.x currently requires the Anthropic 1.x SDK. Keep the direct
+  # client on the newest compatible major until vv-agent widens that contract.
+  "anthropic>=1.17,<2",
   "pydantic>=2.14.4",
   "jsonschema>=4.26.0",
   "matplotlib>=3.11.2",
   "lxml[html-clean]>=6.2.1",
-  "PyMuPDF>=2.2",
+  "PyMuPDF>=2.3",
   "peewee-migrate>=2.5.0",
   "websockets>=17.4",
   "diskcache>=5.6.4",
@@ -41,13 +43,13 @@ dependencies = [
   "bilili>=1.4.15",
   "pathvalidate>=3.3.1",
   "docx-ea-font>=0.0.1",
-  "fastapi>=0.168.2",
+  "fastapi>=0.168.5",
   "uvicorn>=0.58.0",
-  "vv-llm[bedrock,vertex]==0.10.13",
+  "vv-llm[bedrock,vertex]>=0.11.0",
   "qtpy>=2.4.3; sys_platform == \"linux\"",
   "PySide6>=6.12.1; sys_platform == \"linux\"",
-  "vv-agent==1.3.0",
-  "mcp==2.3.0",
+  "vv-agent>=2.0.0",
+  "mcp>=2.4.1",
 ]
 description = ""
 license = {text = "CC BY-NC-SA"}
@@ -68,7 +70,7 @@ dev = [
     "ruff>=0.17.8",
     "pytest>=9.2.0",
     "ty>=1.5.0",
-    "types-pywin32>=312.0.0.20261215; sys_platform == \"win32\"",
+    "types-pywin32>=312.0.0.20261224; sys_platform == \"win32\"",
 ]
 
 [tool.pytest.ini_options]
