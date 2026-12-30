@@ -77,6 +77,7 @@ const settings = useUserSettingsStore()
 const goal = ref('')
 const modelFailure = ref(null)
 const attachments = ref([])
+const draggingFiles = ref(false)
 const tasks = ref([])
 const taskSearch = ref(''), hasMoreTasks = ref(false)
 const searching = computed(() => Boolean(routeProjectId.value && taskSearch.value.trim()))
@@ -144,8 +145,7 @@ const unavailableMcpIds = computed(() => {
   if (!mcpToolsLoaded.value || mcpToolsFailed.value) return []
   return effectiveMcpToolIds.value.filter(id => !mcpTools.value.some(tool => tool.namespaced_name === id))
 })
-const filteredMcpGroups = computed(() => {
-  const q = mcpSearch.value.trim().toLowerCase()
+const mcpServerGroups = computed(() => {
   const nameCounts = new Map()
   const serverIdsByName = new Map()
   for (const item of mcpTools.value) {
@@ -164,23 +164,46 @@ const filteredMcpGroups = computed(() => {
     const baseName = item.server_name || serverKey
     const serverLabel = (nameCounts.get(baseName) || 0) > 1 && item.server_id ? `${baseName} (${item.server_id})` : baseName
     const toolLabel = item.title || item.name || id
-    const text = `${serverLabel} ${serverKey} ${toolLabel} ${item.name || ''} ${item.description || ''}`.toLowerCase()
-    if (q && !text.includes(q)) continue
     if (!groups.has(serverKey)) groups.set(serverKey, { serverId: serverKey, serverLabel, tools: [] })
     groups.get(serverKey).tools.push({ ...item, id, serverLabel, toolLabel })
   }
-  return [...groups.values()]
+  return [...groups.values()].map(group => ({
+    ...group,
+    searchText: `${group.serverLabel} ${group.serverId} ${group.tools.map(item => `${item.toolLabel} ${item.name || ''} ${item.description || ''}`).join(' ')}`.toLowerCase(),
+  }))
 })
-const toggleMcpTool = id => {
+const filteredMcpGroups = computed(() => {
+  const q = mcpSearch.value.trim().toLowerCase()
+  const selected = new Set(effectiveMcpToolIds.value)
+  return mcpServerGroups.value
+    .filter(group => !q || group.searchText.includes(q))
+    .map(group => {
+      const selectedCount = group.tools.filter(item => selected.has(item.id)).length
+      return {
+        ...group,
+        selectedCount,
+        selected: selectedCount === group.tools.length,
+        indeterminate: selectedCount > 0 && selectedCount < group.tools.length,
+      }
+    })
+})
+const effectiveMcpServerCount = computed(() => {
+  const selected = new Set(effectiveMcpToolIds.value)
+  return mcpServerGroups.value.filter(group => group.tools.some(item => selected.has(item.id))).length
+})
+const toggleMcpServer = group => {
   if (sending.value) return
   const current = new Set(effectiveMcpToolIds.value)
-  if (current.has(id)) current.delete(id)
-  else {
-    if (current.size >= 64) {
+  const toolIds = group.tools.map(item => item.id)
+  if (group.selected) {
+    toolIds.forEach(id => current.delete(id))
+  } else {
+    const nextSize = new Set([...current, ...toolIds]).size
+    if (nextSize > 64) {
       message.warning(t('workspace.taskAgentSpace.profile_mcp_limit_exceeded'))
       return
     }
-    current.add(id)
+    toolIds.forEach(id => current.add(id))
   }
   mcpOverride.value = [...current]
 }
@@ -244,6 +267,43 @@ const applyAgentDefaults = () => {
 const submitDisabled = computed(() => (
   sending.value || !projectReady.value || !goal.value.trim() || !validModelPair(modelOptions.value, modelProvider.value, model.value) || unavailableMcpIds.value.length > 0 || (mcpToolsFailed.value && effectiveMcpToolIds.value.length > 0)
 ))
+const isFileDrag = event => Array.from(event.dataTransfer?.types || []).includes('Files')
+const onComposerDragOver = event => {
+  if (sending.value || !isFileDrag(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  draggingFiles.value = true
+}
+const onComposerDragLeave = event => {
+  if (!event.currentTarget?.contains(event.relatedTarget)) draggingFiles.value = false
+}
+const onComposerDrop = async event => {
+  event.preventDefault()
+  draggingFiles.value = false
+  if (sending.value) return
+  const droppedFiles = Array.from(event.dataTransfer?.files || [])
+  if (!droppedFiles.length) return
+  const getDropFilePath = globalThis.window?.pywebview?.api?.get_drop_file_path
+  if (typeof getDropFilePath !== 'function') {
+    message.error(t('workspace.taskAgentSpace.drop_files_unavailable'))
+    return
+  }
+  try {
+    const paths = []
+    for (const file of droppedFiles) {
+      const resolved = await getDropFilePath(file.name)
+      const values = Array.isArray(resolved) ? resolved : [resolved]
+      for (const value of values) if (typeof value === 'string' && value.trim()) paths.push(value)
+    }
+    const next = [...new Set([...attachments.value, ...paths])]
+    if (next.length === attachments.value.length) return
+    const addedCount = next.length - attachments.value.length
+    attachments.value = next
+    message.success(t('workspace.taskAgentSpace.drop_files_success', { count: addedCount }))
+  } catch {
+    message.error(t('workspace.taskAgentSpace.drop_files_failed'))
+  }
+}
 let requestGeneration = 0
 let recentTimer = null
 let searchTimer = null
@@ -428,7 +488,7 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
         <div v-if="!model" class="model-required">
           <router-link :to="{ name: 'settings' }">{{ t('workspace.taskAgentSpace.configure_model') }}</router-link>
         </div>
-        <div class="input-wrapper">
+        <div class="input-wrapper" :class="{ 'is-dragging': draggingFiles }" @dragenter="onComposerDragOver" @dragover="onComposerDragOver" @dragleave="onComposerDragLeave" @drop="onComposerDrop">
           <AttachmentsList v-if="attachments.length" v-model="attachments" class="composer-attachments" />
           <a-textarea
             v-model:value="goal"
@@ -456,8 +516,9 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
                 <div class="mcp-connector-popup" role="region" :aria-label="t('workspace.taskAgentSpace.workbench_mcp_title')">
                   <div class="mcp-popup-header">
                     <strong>{{ t('workspace.taskAgentSpace.workbench_mcp_title') }}</strong>
-                    <span class="mcp-popup-mode">{{ t(mcpOverride === null ? 'workspace.taskAgentSpace.workbench_mcp_following_agent' : 'workspace.taskAgentSpace.workbench_mcp_custom_override', { count: effectiveMcpToolIds.length }) }}</span>
+                    <span class="mcp-popup-mode">{{ t(mcpOverride === null ? 'workspace.taskAgentSpace.workbench_mcp_following_agent' : 'workspace.taskAgentSpace.workbench_mcp_custom_override', { count: effectiveMcpServerCount }) }}</span>
                   </div>
+                  <p class="mcp-popup-hint">{{ t('workspace.taskAgentSpace.workbench_mcp_server_hint') }}</p>
                   <div class="mcp-popup-actions">
                     <IconButton v-if="mcpOverride !== null" size="small" :disabled="sending" @click="resetMcpOverride" :text="t('workspace.taskAgentSpace.workbench_mcp_reset_default')"><template #icon><Undo /></template></IconButton>
                     <IconButton v-if="effectiveMcpToolIds.length > 0 || mcpOverride === null" size="small" :disabled="sending" @click="clearMcpTools" :text="t('workspace.taskAgentSpace.workbench_mcp_clear_all')"><template #icon><Close /></template></IconButton>
@@ -469,19 +530,15 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
                   </a-alert>
                   <a-input v-model:value="mcpSearch" size="small" allow-clear :disabled="sending" :placeholder="t('workspace.taskAgentSpace.workbench_mcp_search')" :aria-label="t('workspace.taskAgentSpace.workbench_mcp_search')" class="mcp-popup-search" />
                   <div v-if="unavailableMcpIds.length" class="mcp-unavailable-list">
-                    <div v-for="missingId in unavailableMcpIds" :key="missingId" class="mcp-tool-item unavailable">
-                      <a-checkbox :checked="true" :disabled="sending" @change="toggleMcpTool(missingId)">
-                        <span>{{ t('workspace.taskAgentSpace.profile_missing_mcp_tool', { id: missingId }) }}</span>
-                      </a-checkbox>
-                    </div>
+                    <span>{{ t('workspace.taskAgentSpace.workbench_mcp_unavailable_warning', { count: unavailableMcpIds.length }) }}</span>
+                    <IconButton size="small" danger :disabled="sending" @click="removeUnavailableWorkbenchMcp" :text="t('workspace.taskAgentSpace.profile_remove_unavailable')"><template #icon><Delete /></template></IconButton>
                   </div>
                   <div v-if="filteredMcpGroups.length" class="mcp-groups-list">
                     <div v-for="group in filteredMcpGroups" :key="group.serverId" class="mcp-server-group" :data-server-id="group.serverId">
-                      <div class="mcp-group-title">{{ group.serverLabel }}</div>
-                      <label v-for="item in group.tools" :key="item.id" class="mcp-tool-item">
-                        <a-checkbox :checked="effectiveMcpToolIds.includes(item.id)" :disabled="sending" @change="toggleMcpTool(item.id)">
-                          <span class="mcp-tool-label">{{ item.toolLabel }}</span>
-                          <small v-if="item.name && item.name !== item.toolLabel" class="mcp-tool-code">{{ item.name }}</small>
+                      <label class="mcp-server-item">
+                        <a-checkbox :checked="group.selected" :indeterminate="group.indeterminate" :disabled="sending" :aria-label="t('workspace.taskAgentSpace.workbench_mcp_toggle_server_label', { name: group.serverLabel })" @change="toggleMcpServer(group)">
+                          <span class="mcp-server-label">{{ group.serverLabel }}</span>
+                          <small class="mcp-server-tool-count">{{ t('workspace.taskAgentSpace.workbench_mcp_server_tools', { count: group.tools.length }) }}</small>
                         </a-checkbox>
                       </label>
                     </div>
@@ -492,7 +549,7 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
               <a-button type="text" size="small" class="workbench-mcp-trigger" :class="{ 'mcp-overridden': mcpOverride !== null, 'mcp-has-unavailable': unavailableMcpIds.length > 0 }" :disabled="sending" :aria-label="t('workspace.taskAgentSpace.workbench_mcp_button')">
                 <template #icon><Tool /></template>
                 <span>{{ t('workspace.taskAgentSpace.workbench_mcp_button') }}</span>
-                <span v-if="effectiveMcpToolIds.length || mcpOverride !== null" class="mcp-trigger-badge">{{ effectiveMcpToolIds.length }}</span>
+                <span v-if="effectiveMcpServerCount || mcpOverride !== null" class="mcp-trigger-badge">{{ effectiveMcpServerCount }}</span>
               </a-button>
             </a-popover>
             <div class="composer-right-actions">
@@ -514,6 +571,7 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
                   @click="submitTask" :text="t('workspace.taskAgentSpace.send_task')"><template #icon><Send /></template></IconButton>
             </div>
           </div>
+          <div v-if="draggingFiles" class="composer-drop-overlay" role="status">{{ t('workspace.taskAgentSpace.drop_files_hint') }}</div>
         </div>
         <p v-if="permissionMode === 'auto' && !settings.setting.data?.task_agent_approval?.model" class="reviewer-setup"><router-link :to="{ name: 'settings', query: { section: 'model_preferences' } }">{{ t('workspace.taskAgentSpace.risk_configure') }}</router-link> · {{ t('workspace.taskAgentSpace.risk_model_unset') }}</p>
       </div>
@@ -642,12 +700,30 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
 .model-required { margin: 8px 0; text-align: right; font-size: 13px; }
 .model-required a { color: var(--vv-accent); }
 .input-wrapper {
+  position: relative;
   padding: 14px 16px 10px;
   border: 1px solid var(--vv-border-strong);
   border-radius: var(--vv-radius-md);
   background: var(--vv-bg-surface);
   box-shadow: var(--vv-shadow-sm);
   transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+.input-wrapper.is-dragging {
+  border-color: var(--vv-accent);
+  box-shadow: var(--vv-accent-ring), var(--vv-shadow-sm);
+}
+.composer-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--vv-accent-soft);
+  color: var(--vv-accent);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
 }
 .input-wrapper:focus-within {
   border-color: var(--vv-border-focus);
@@ -717,6 +793,12 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
   font-size: 11px;
   color: var(--vv-text-tertiary);
 }
+.mcp-popup-hint {
+  margin: -2px 0 0;
+  color: var(--vv-text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .mcp-popup-actions {
   display: flex;
   flex-wrap: wrap;
@@ -744,30 +826,37 @@ onBeforeUnmount(() => { alive = false; requestGeneration++; projectRequest++; mc
 .mcp-server-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
-.mcp-group-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--vv-text-tertiary);
-}
-.mcp-tool-item {
+.mcp-server-item {
   display: flex;
   align-items: center;
-  padding: 3px 4px;
+  padding: 6px 7px;
   border-radius: var(--vv-radius-xs);
+  background: var(--vv-bg-subtle);
+  cursor: pointer;
+}
+.mcp-server-item:hover {
+  background: var(--vv-bg-hover);
+}
+.mcp-server-label {
   font-size: 12px;
+  font-weight: 600;
 }
-.mcp-tool-item.unavailable {
-  background: var(--vv-warning-soft);
-}
-.mcp-tool-label {
-  font-weight: 500;
-}
-.mcp-tool-code {
-  margin-left: 6px;
+.mcp-server-tool-count {
+  margin-left: 7px;
   color: var(--vv-text-tertiary);
-  font-family: var(--vv-font-mono);
+  font-size: 11px;
+}
+.mcp-unavailable-list {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--vv-radius-xs);
+  background: var(--vv-warning-soft);
+  color: var(--vv-warning);
   font-size: 11px;
 }
 .mcp-popup-empty {

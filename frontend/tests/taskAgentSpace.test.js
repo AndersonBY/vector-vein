@@ -562,7 +562,9 @@ test('workbench MCP selector supports Agent defaults, explicit empty and custom 
     textarea().props['onUpdate:value']('自定义工具调用')
     await flush()
     const checkboxes = () => findAll(root, node => node.type === 'ACheckbox')
-    checkboxes()[1].props.onChange()
+    // The workbench now selects MCP tools by server. Toggling the only server
+    // selects both tools in the group.
+    checkboxes()[0].props.onChange()
     await flush()
     const resetBtn = () => findAll(root, node => node.type === 'AButton' && String(node.props?.['aria-label'] || '').includes('恢复 Agent 默认'))[0]
     assert.ok(resetBtn())
