@@ -555,6 +555,13 @@ class TaskAgentService:
         method = "thread/resume" if subscription not in self._subscriptions or wake_wait else "thread/read"
         snapshot = self.process.request(method, {"threadId": task["thread_id"]})
         self._subscriptions.add(subscription)
+        # A worker can claim a follow-up between the SDK's state and inbox reads.
+        # The previous turn's terminal state must not supersede the accepted receipt.
+        turns = snapshot.get("turns", [])
+        current_turn = task["current_turn_id"]
+        if task["status"] == "PROCESSING" and current_turn and turns and not any(turn["turnId"] == current_turn for turn in reversed(turns)):
+            return
+        projected_turn = turns[-1]["turnId"] if turns else current_turn
         cursor = self.store.projection(tid)["cursor"]
         params = {"threadId": task["thread_id"], "limit": 256}
         if cursor is not None:
@@ -566,7 +573,7 @@ class TaskAgentService:
             if not page["more"]:
                 break
             params.update(afterCursor=page["nextCursor"], throughCursor=page["throughCursor"])
-        for turn in snapshot.get("turns", []):
+        for turn in turns:
             output = turn.get("result", {}).get("finalOutput")
             if turn.get("status") == "completed" and output is not None and text_content(output).strip():
                 self.store.upsert_message(dict(task_id=tid, turn_id=turn["turnId"], role="assistant", content=text_content(output), status="COMPLETED"))
@@ -577,13 +584,11 @@ class TaskAgentService:
             projected = "WAITING_FOR_WORKFLOW"
         if projected == "PROCESSING" and snapshot.get("state", {}).get("waitKind") == "provider" and self.store.mcp_jobs(tid):
             from .mcp_runtime import mcp_run_views
-            active_turn = snapshot["turns"][-1]["turnId"] if snapshot.get("turns") else task["current_turn_id"]
-            turn_mcp = [r for r in mcp_run_views(self.store, tid) if r.get("turn_id") == active_turn]
+            turn_mcp = [r for r in mcp_run_views(self.store, tid) if r.get("turn_id") == projected_turn]
             if turn_mcp and any(r["status"] == "UNKNOWN" or r.get("dispatch_uncertain") for r in turn_mcp) and not any(r["status"] in {"ADMITTED", "DISPATCHING"} for r in turn_mcp):
                 projected = "FAILED"
-        if not snapshot.get("turns") and task["status"] != "PENDING":
+        if not turns and task["status"] != "PENDING":
             projected = "FAILED" if task["status"] == "FAILED" else "PROCESSING"
-        projected_turn = snapshot["turns"][-1]["turnId"] if snapshot.get("turns") else task["current_turn_id"]
         self.store.update_task(tid, status=projected, current_turn_id=projected_turn)
         if projected in {"COMPLETED", "FAILED", "INTERRUPTED"} and (task["status"] not in {"COMPLETED", "FAILED", "INTERRUPTED"} or projected_turn != task["current_turn_id"]):
             self.scheduler.complete_task(tid, projected_turn, projected)

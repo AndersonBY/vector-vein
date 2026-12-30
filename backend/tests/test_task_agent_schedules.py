@@ -112,6 +112,30 @@ def test_continue_keeps_one_thread_applies_selection_each_turn_and_hides_restore
     assert service.store.get_task(first["tid"])["hidden"] == 1
 
 
+def test_stale_thread_read_cannot_complete_an_accepted_follow_up(service):
+    service.scheduler.save(payload(run_mode="continue"))
+    tid = run(service)["tid"]
+    service.process.complete = False
+    second = run(service, "two")
+    turns = service.process.threads[tid]
+    accepted = turns.pop()
+    assert second["current_turn_id"] == accepted["turnId"]
+
+    stale = service.get_task(tid)
+    assert stale["task"]["status"] == "PROCESSING"
+    assert stale["task"]["current_turn_id"] == accepted["turnId"]
+    assert service.scheduler.get("daily")["last_run"]["status"] == "RUNNING"
+    assert service.test_notices == ["COMPLETED"]
+
+    turns.append({**accepted, "status": "completed"})
+    latest = service.get_task(tid)
+    assert latest["task"]["status"] == "COMPLETED"
+    assert latest["task"]["current_turn_id"] == accepted["turnId"]
+    assert len(latest["messages"]) == 4
+    assert service.scheduler.get("daily")["last_run"]["status"] == "COMPLETED"
+    assert service.test_notices == ["COMPLETED", "COMPLETED"]
+
+
 def test_legacy_task_cannot_be_bound_or_replayed_by_a_saved_schedule(service):
     original = service.create_task({"input_id": "previous", "goal": "Original conversation",
                                     "model_provider": "Local", "model": "fixture"})["task"]

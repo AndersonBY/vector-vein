@@ -77,7 +77,8 @@ try:
     assert restored["runtime_settings"]["permission_mode"] == "full"
     for index in range(7):
         service.send_message({"task_id": "mutable_task", "input_id": f"follow_up_{index}", "text": f"Provide the next brief update, number {index}."})
-        wait_for(service, "COMPLETED")
+        completed = wait_for(service, "COMPLETED")
+        assert completed["task"]["current_turn_id"] == f"mutable_task/turn/follow_up_{index}"
     context = service.task_context({"task_id": "mutable_task"})
     assert context["context"]["limits"]["contextWindow"] == 200000
     assert context["token_usage"]["input_tokens"] > 0
