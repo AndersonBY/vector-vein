@@ -49,11 +49,11 @@ importers:
         specifier: ^1.0.1
         version: 1.0.1
       '@markmap/parse':
-        specifier: ^1.2.0
-        version: 1.2.0
+        specifier: ^1.2.1
+        version: 1.2.1
       '@markmap/view':
-        specifier: ^1.2.0
-        version: 1.2.0
+        specifier: ^1.2.1
+        version: 1.2.1
       '@phosphor-icons/vue':
         specifier: ^2.2.1
         version: 2.2.1(vue@3.5.48)
@@ -136,8 +136,8 @@ importers:
         specifier: ^8.4.0
         version: 8.4.0(echarts@6.1.0)(vue@3.5.48)
       vue-i18n:
-        specifier: ^11.7.1
-        version: 11.7.1(vue@3.5.48)
+        specifier: ^11.7.2
+        version: 11.7.2(vue@3.5.48)
       vue-markdown-render:
         specifier: ^3.0.0
         version: 3.0.0(vue@3.5.48)
@@ -326,20 +326,20 @@ packages:
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
 
-  '@intlify/core-base@11.7.1':
-    resolution: {integrity: sha512-Tv2xq6qzJbAQfj38Nh/C3QBnaitg6Fr///kHJuk0fSojRMc4EVIcPpdssoczrP9fPjwFWmT23LRZfly9DVShng==}
+  '@intlify/core-base@11.7.2':
+    resolution: {integrity: sha512-fc+P+ySRISs0ELmJvQNoHjbvyRyKgwYegNKtlRQMEbwJpEyHQ6o4vRfuhjUt91KXavufc7YgcmM3Zc2piwErrg==}
     engines: {node: '>= 22'}
 
-  '@intlify/devtools-types@11.7.1':
-    resolution: {integrity: sha512-wTzFMQugAWtHxLvWWb/jOANKClZQdjRQLmjnj2Bbb1hxl5BMUrMVdFmWzNaBz93+AWwMesl2120KSPTf4Qm6sw==}
+  '@intlify/devtools-types@11.7.2':
+    resolution: {integrity: sha512-WoBOr5KLtQ0grh8TL9Hod8OzAuMNpMnZdJVSVjYD5e/hrH36VwjRN4ffUTjJsQ9StY+WL+2FcpvDKmg6Hvw9GA==}
     engines: {node: '>= 22'}
 
-  '@intlify/message-compiler@11.7.1':
-    resolution: {integrity: sha512-2qsazOQJ0TsIJPhS1oYBSnZDGyl9OiMBPHPQghqqIXSJofMYnoy/Qu5XlEIKPNy/3EZE/0enOdGYXqy0HlXKsQ==}
+  '@intlify/message-compiler@11.7.2':
+    resolution: {integrity: sha512-ayzNYwc8jjWyuX/upKr8vcFDb5UOOICKtbr4dxgRN9FApDva042QKlNWlnQjKrJnBdmVzHVM+WzVDYsZ4+3geg==}
     engines: {node: '>= 22'}
 
-  '@intlify/shared@11.7.1':
-    resolution: {integrity: sha512-bChonuDl1a85lXOjxrVE1zjWkUhIp24DzYqzSxYw4EqD9t/h+VANLzbeU+IwVIEr2mVsdKfIVRtnIAvcTKDgMw==}
+  '@intlify/shared@11.7.2':
+    resolution: {integrity: sha512-6Ahif3gBQt1SDP1OdLUIuWyhAnZowaglSi2IXR/nQ1+O8B40CO+HcvO3hnnC4tKdNLVwbXNwNhtfpzETo4AuGQ==}
     engines: {node: '>= 22'}
 
   '@isaacs/nonrecursive-glob-match@1.1.14':
@@ -398,17 +398,17 @@ packages:
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
 
-  '@markmap/core@1.2.0':
-    resolution: {integrity: sha512-uFpOnlXt9QF74PB6bxXw4rHY/rRbNRttD66yNeOsHtRwY8moDFgm44iTqzb01n7FHDPLWTFSPs9SnxOBKOY1sA==}
+  '@markmap/core@1.2.1':
+    resolution: {integrity: sha512-ec1xsAj+YI+p31g67ag4o2cVwDjIVgZ2scIeXJ3EIyCoBNbdbUBmQjXhny9R61HhRd3vnKTCRWl2sMpkixuurw==}
 
-  '@markmap/parse@1.2.0':
-    resolution: {integrity: sha512-94IpHOXchyOx71BII/FPLbdn01m1nvbMJhpl38fNKW2KhMJ6Xs5Gu7nSC2OWaKz6lJrytQOgM6xXiRpxjtP4eg==}
+  '@markmap/parse@1.2.1':
+    resolution: {integrity: sha512-A2KbX7lCNmdUBwucn4PRl/X4auNcxlUnqvicGkKkjCr1WFbeGEFfOedjsPzW63GMPEabZjlmkp7zs9rQsVMqNQ==}
 
-  '@markmap/render@1.2.0':
-    resolution: {integrity: sha512-DrYX2zk7KRLd6Nz6abMzsh0O5RWKOdZN+1xg8+edUYiivhwDB5XiVaBpdefER/VPnLqVTmJdbi1KPzATpAprzQ==}
+  '@markmap/render@1.2.1':
+    resolution: {integrity: sha512-AZ2fjvROYCFxndZIjh9uwjirbdt61h6lvQ2JThfKIHy0gE0/CKdZXkTfrc+ZYQzkeSAZQuBuVNC/xrLxMc5NCQ==}
 
-  '@markmap/view@1.2.0':
-    resolution: {integrity: sha512-LTnOWs2OBwQAUDEiN86yvTGaLfBCR7RhfKE3MSwWg7HBYqdupclwXIdXFD1r2SLfptsPZHgj224IxVMbf9WuVg==}
+  '@markmap/view@1.2.1':
+    resolution: {integrity: sha512-3yDBQEccBRH/1aM71TBimQWYJU5DiHLK7r+fzfotCAyM5EcC1bMHtB7Y+NsVZULdK02h9q7buHmmGcGW4d33mA==}
 
   '@oxc-project/types@0.164.0':
     resolution: {integrity: sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g==}
@@ -1874,8 +1874,8 @@ packages:
     peerDependencies:
       eslint: ^8.57.0 || ^9.0.0 || ^10.0.0
 
-  vue-i18n@11.7.1:
-    resolution: {integrity: sha512-Q9BVEOP1jLBL+Xs/Euaraf37ovQZkbzjM9LT8coiYTotoAWH5WEPK6kAkKWaI7W1vyC/MK9q8Twqw9bjDLl/Ng==}
+  vue-i18n@11.7.2:
+    resolution: {integrity: sha512-yC04guO63eJXLgjFonX6/XUC2zzB8rE6VJRudoSFHg4ukvXpgPGDW+fDEea2uDvsglTGmL19o6ebli3JDNz+MQ==}
     engines: {node: '>= 22'}
     peerDependencies:
       vue: ^3.0.0
@@ -2148,23 +2148,23 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@intlify/core-base@11.7.1':
+  '@intlify/core-base@11.7.2':
     dependencies:
-      '@intlify/devtools-types': 11.7.1
-      '@intlify/message-compiler': 11.7.1
-      '@intlify/shared': 11.7.1
+      '@intlify/devtools-types': 11.7.2
+      '@intlify/message-compiler': 11.7.2
+      '@intlify/shared': 11.7.2
 
-  '@intlify/devtools-types@11.7.1':
+  '@intlify/devtools-types@11.7.2':
     dependencies:
-      '@intlify/core-base': 11.7.1
-      '@intlify/shared': 11.7.1
+      '@intlify/core-base': 11.7.2
+      '@intlify/shared': 11.7.2
 
-  '@intlify/message-compiler@11.7.1':
+  '@intlify/message-compiler@11.7.2':
     dependencies:
-      '@intlify/shared': 11.7.1
+      '@intlify/shared': 11.7.2
       source-map-js: 1.3.0
 
-  '@intlify/shared@11.7.1': {}
+  '@intlify/shared@11.7.2': {}
 
   '@isaacs/nonrecursive-glob-match@1.1.14': {}
 
@@ -2234,14 +2234,14 @@ snapshots:
 
   '@marijn/find-cluster-break@1.0.4': {}
 
-  '@markmap/core@1.2.0':
+  '@markmap/core@1.2.1':
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
 
-  '@markmap/parse@1.2.0':
+  '@markmap/parse@1.2.1':
     dependencies:
-      '@markmap/core': 1.2.0
+      '@markmap/core': 1.2.1
       decode-named-character-reference: 1.3.0
       micromark-util-chunked: 2.0.1
       micromark-util-classify-character: 2.0.1
@@ -2255,16 +2255,16 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@markmap/render@1.2.0':
+  '@markmap/render@1.2.1':
     dependencies:
-      '@markmap/core': 1.2.0
+      '@markmap/core': 1.2.1
       bidi-js: 1.1.0
       d3-flextree: 2.1.2
 
-  '@markmap/view@1.2.0':
+  '@markmap/view@1.2.1':
     dependencies:
-      '@markmap/core': 1.2.0
-      '@markmap/render': 1.2.0
+      '@markmap/core': 1.2.1
+      '@markmap/render': 1.2.1
       d3-selection: 3.0.1
       d3-zoom: 3.0.1
       flatbush: 4.10.0
@@ -3879,11 +3879,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  vue-i18n@11.7.1(vue@3.5.48):
+  vue-i18n@11.7.2(vue@3.5.48):
     dependencies:
-      '@intlify/core-base': 11.7.1
-      '@intlify/devtools-types': 11.7.1
-      '@intlify/shared': 11.7.1
+      '@intlify/core-base': 11.7.2
+      '@intlify/devtools-types': 11.7.2
+      '@intlify/shared': 11.7.2
       '@vue/devtools-api': 6.6.4
       vue: 3.5.48
 
